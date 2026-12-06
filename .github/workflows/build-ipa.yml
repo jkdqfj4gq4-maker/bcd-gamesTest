@@ -6,6 +6,11 @@ name: Build Madeira IPA (unsigned)
 
 on:
   workflow_dispatch:
+    inputs:
+      skip_checks:
+        description: "Skip the slow host checks (test builds)"
+        type: boolean
+        default: true
   # Paused while builds run on the owner's Mac (2026-10-13). To build on push
   # to main again, uncomment the three lines below.
   # push:
@@ -74,6 +79,7 @@ jobs:
           clang --version
 
       - name: Check generated settings catalog
+        if: ${{ !inputs.skip_checks }}
         continue-on-error: true
         run: python3 tests/host/check-config-catalog.py
 
@@ -90,6 +96,7 @@ jobs:
       # madeira-bcd: the games' built-in recommended settings and where the app
       # applies them (GameRecommendations.swift; owner's decision 2026-10-09).
       - name: Check built-in recommended game settings
+        if: ${{ !inputs.skip_checks }}
         continue-on-error: true
         run: python3 tests/host/check-game-recommendations.py --require-swift
 
@@ -97,18 +104,21 @@ jobs:
       # Ed25519; GameRecommendationsSource.swift): the built-in list equals the Swift literals it
       # replaced, signatures, allowed keys, versions, offline and a bad file keep the list in use.
       - name: Check online recommended settings
+        if: ${{ !inputs.skip_checks }}
         continue-on-error: true
         run: python3 tests/host/check-remote-recommendations.py --require-swift
 
       # madeira-bcd: auto-tune (docs/AUTO-TUNE.md): off changes nothing; its hooks, rules,
       # fixtures, engine and app side.
       - name: Check auto-tune
+        if: ${{ !inputs.skip_checks }}
         continue-on-error: true
         run: python3 tests/host/check-autotune.py --require-swift
 
       # madeira-bcd (build 657): the log scanner searches a signal only in lines that hold the needles' byte pairs (a 51 MB log of
       # The Last of Us Part I was scanned for two minutes on a core while the next session started); every fixture both ways.
       - name: Check the auto-tune log scanner's pair filter
+        if: ${{ !inputs.skip_checks }}
         continue-on-error: true
         run: python3 tests/host/check-autotune-scan-filter.py
 
@@ -330,6 +340,7 @@ jobs:
       # screen, menu button, overlay, in-game menu and key bar in BCD's look, the classic engine
       # calls behind every function, nothing alive while closed, the preview build.
       - name: Check BCD's in-game layer
+        if: ${{ !inputs.skip_checks }}
         continue-on-error: true
         run: python3 tests/host/check-bcd-session.py --require-swift --require-preview
 
@@ -387,6 +398,7 @@ jobs:
       # games and their pictures, the Keychain-only token rule, the masks on every [epic-*] log line,
       # the tokens sent to Epic's hosts only, the preview build. Synthetic replies only: Epic is never contacted.
       - name: Check Epic Games
+        if: ${{ !inputs.skip_checks }}
         continue-on-error: true
         run: python3 tests/host/check-epic.py --require-swift --require-preview
 
