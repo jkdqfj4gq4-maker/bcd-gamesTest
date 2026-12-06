@@ -4905,7 +4905,24 @@ jobs:
         run: |
           bash build/bcd-host/build.sh || echo "::warning::BCD Host not built: Epic games start without the Epic sign-in"
 
+      - name: DXMT iOS cache key  # ghp-cache:dxmt-ios
+        id: dxmtkey
+        shell: bash
+        run: |
+          echo "xc=$(xcodebuild -version | tr -d ' \n')" >> "$GITHUB_OUTPUT"
+          echo "rev=$(git -C dxmt rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore dxmt-ios objects
+        id: dxmtcache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/dxmt-ios/obj
+            build/dxmt-ios/libdxmt_unix.a
+          key: dxmt-ios-v1-llvm15.0.7-${{ steps.dxmtkey.outputs.xc }}-${{ steps.dxmtkey.outputs.rev }}-${{ hashFiles('build/dxmt-ios/build.sh', 'build/dxmt-ios/*.sh', 'build/ntdll-unix/madeira_cfg.h', 'build/madeira_cfg.h', 'tools/patch-dxmt-*.py', 'tools/patch-airconv-*.py', 'tools/patch-winemetal-*.py', 'tools/patch-d3d11-src-*.py') }}
+
       - name: Build dxmt-ios
+        if: steps.dxmtcache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set +e
@@ -4920,6 +4937,16 @@ jobs:
             done
           fi
           exit "$rc"
+
+      - name: Save dxmt-ios objects
+        if: steps.dxmtcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/dxmt-ios/obj
+            build/dxmt-ios/libdxmt_unix.a
+          key: dxmt-ios-v1-llvm15.0.7-${{ steps.dxmtkey.outputs.xc }}-${{ steps.dxmtkey.outputs.rev }}-${{ hashFiles('build/dxmt-ios/build.sh', 'build/dxmt-ios/*.sh', 'build/ntdll-unix/madeira_cfg.h', 'build/madeira_cfg.h', 'tools/patch-dxmt-*.py', 'tools/patch-airconv-*.py', 'tools/patch-winemetal-*.py', 'tools/patch-d3d11-src-*.py') }}
 
       - name: Combine DXMT + LLVM into libdxmt_combined.a
         shell: bash
@@ -6432,9 +6459,30 @@ jobs:
 
       # 7-Zip 26.05 from the pinned release (third-party/7zip), without its RAR code: 7zFM.exe (the File Manager) and 7z.exe, x86-64
       # Windows programs next to Wine's programs in arm64ec-windows. About ten minutes; a build that fails keeps the tracked programs.
+      - name: Restore 7-Zip programs  # ghp-cache:7zip
+        id: sevenzcache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            app/Madeira/arm64ec-windows/7zFM.exe
+            app/Madeira/arm64ec-windows/7z.exe
+          key: 7zip-26.05-v1-${{ hashFiles('tools/build-7zip.sh', 'tools/build-7zip.py', 'tools/7zip-shim.c', 'third-party/7zip/7z2605-src.tar.xz') }}
+
       - name: Build 7-Zip (7zFM.exe and 7z.exe, without the RAR code)
+        id: sevenzbuild
+        if: steps.sevenzcache.outputs.cache-hit != 'true'
         continue-on-error: true
         run: bash tools/build-7zip.sh
+
+      - name: Save 7-Zip programs
+        if: steps.sevenzcache.outputs.cache-hit != 'true' && steps.sevenzbuild.outcome == 'success' && env.MINGW_OK == '1'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            app/Madeira/arm64ec-windows/7zFM.exe
+            app/Madeira/arm64ec-windows/7z.exe
+          key: 7zip-26.05-v1-${{ hashFiles('tools/build-7zip.sh', 'tools/build-7zip.py', 'tools/7zip-shim.c', 'third-party/7zip/7z2605-src.tar.xz') }}
 
       # DXMT's NVAPI (dxmt/src/nvapi), which its DXMT build leaves
       # out; answers games that want a known vendor's driver version once the
