@@ -122,6 +122,31 @@ static void scan_models(void)
     log_line(line, "");
 }
 
+
+/* Log return-address-looking values from the stack (inside gta_sa.exe or samp.dll), nearest first. */
+static void log_stack(DWORD esp)
+{
+    char line[300], num[12];
+    int n, k = 0;
+    DWORD i, sb = (DWORD)GetModuleHandleA("samp.dll");
+    n = append(line, 0, "samp.dll base=");
+    put_hex(num, sb); n = append(line, n, num);
+    log_line(line, "");
+    n = append(line, 0, "stack:");
+    for (i = 0; i < 256 && k < 45; i++) {
+        DWORD v;
+        if (IsBadReadPtr((void *)(esp + i * 4), 4)) break;
+        v = *(DWORD *)(esp + i * 4);
+        if ((v >= 0x401000 && v < 0x8e0000) || (sb && v >= sb && v < sb + 0x27e000)) {
+            n = append(line, n, " ");
+            put_hex(num, v); n = append(line, n, num);
+            k++;
+            if (k % 15 == 0) { log_line(line, ""); n = append(line, 0, "stack:"); }
+        }
+    }
+    if (k % 15) log_line(line, "");
+}
+
 static LONG CALLBACK av_logger(PEXCEPTION_POINTERS ep)
 {
     char line[300];
@@ -148,7 +173,7 @@ static LONG CALLBACK av_logger(PEXCEPTION_POINTERS ep)
         }
     }
     log_line(line, "");
-    if (c->Eip >= 0x534120 && c->Eip < 0x534200) scan_models();
+    if (c->Eip >= 0x534120 && c->Eip < 0x534200) { scan_models(); log_stack(c->Esp); }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
