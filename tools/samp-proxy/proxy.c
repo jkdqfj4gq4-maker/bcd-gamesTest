@@ -297,6 +297,41 @@ static void dump_stream(void)
     }
 }
 
+
+/* The game's streaming table (20-byte entries at 0x8E4CC0: +8 position, +C size in sectors, +10 state).
+ * Dump the entry the stuck read belongs to, and count entries with absurd sizes. */
+static void dump_streaminfo(void)
+{
+    DWORD i, big = 0, shown = 0;
+    char line[300], num[12];
+    int n;
+    dump_words("streaminfo[20261] @", 0x8e4cc0 + 20261 * 20, 5);
+    dump_words("streaminfo[20260] @", 0x8e4cc0 + 20260 * 20, 5);
+    dump_words("streaminfo[20262] @", 0x8e4cc0 + 20262 * 20, 5);
+    dump_words("streaminfo[0] @", 0x8e4cc0, 5);
+    dump_words("streaminfo[20000] @", 0x8e4cc0 + 20000 * 20, 5);
+    for (i = 0; i < 26316; i++) {
+        DWORD *e = (DWORD *)(0x8e4cc0 + i * 20);
+        if (IsBadReadPtr(e, 20)) break;
+        if (e[3] > 0x4000) {
+            big++;
+            if (shown < 6) {
+                shown++;
+                n = append(line, 0, "big entry id=");
+                put_num(num, i); n = append(line, n, num);
+                n = append(line, n, " pos=");
+                put_hex(num, e[2]); n = append(line, n, num);
+                n = append(line, n, " size=");
+                put_hex(num, e[3]); append(line, n, num);
+                log_line(line, "");
+            }
+        }
+    }
+    n = append(line, 0, "streaming entries with size > 0x4000 sectors: ");
+    put_num(num, big); append(line, n, num);
+    log_line(line, "");
+}
+
 static DWORD WINAPI monitor(LPVOID arg)
 {
     DWORD t, a, b, c, r, pa = 0xffffffff, pb = 0xffffffff, pc = 0xffffffff, pr = 0xffffffff;
@@ -319,7 +354,7 @@ static DWORD WINAPI monitor(LPVOID arg)
             log_line(line, "");
             pa = a; pb = b; pc = c; pr = r;
         }
-        if (t == 15 || t == 25 || t == 45) dump_stream();
+        if (t == 15) { dump_stream(); dump_streaminfo(); }
         Sleep(1000);
     }
     return 0;
