@@ -41,6 +41,15 @@ static void put_num(char *dst, DWORD v)
     dst[n] = 0;
 }
 
+
+static void put_hex(char *dst, DWORD v)
+{
+    int i;
+    dst[0] = '0'; dst[1] = 'x';
+    for (i = 0; i < 8; i++) dst[2 + i] = "0123456789abcdef"[(v >> (28 - 4 * i)) & 15];
+    dst[10] = 0;
+}
+
 static void log_line(const char *a, const char *b)
 {
     char path[MAX_PATH], line[600];
@@ -55,6 +64,48 @@ static void log_line(const char *a, const char *b)
         WriteFile(f, line, (DWORD)n, &w, 0);
         CloseHandle(f);
     }
+}
+
+
+/* Diagnostics: log the first few access violations in the game (where, what address, and for the
+ * known crash at gta_sa.exe 0x534134 also which model the game was asking about). Logging only --
+ * it never handles the exception, so the game behaves exactly as before. */
+static int g_avs;
+
+static void log_kv(char *line, int *n, const char *key, DWORD v)
+{
+    *n = append(line, *n, key);
+    put_hex(line + *n, v);
+    *n += 10;
+}
+
+static LONG CALLBACK av_logger(PEXCEPTION_POINTERS ep)
+{
+    char line[300];
+    int n;
+    CONTEXT *c = ep->ContextRecord;
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    if (g_avs >= 12) return EXCEPTION_CONTINUE_SEARCH;
+    g_avs++;
+    n = append(line, 0, "AV:");
+    log_kv(line, &n, " eip=", c->Eip);
+    log_kv(line, &n, " addr=", (DWORD)ep->ExceptionRecord->ExceptionInformation[1]);
+    log_kv(line, &n, " eax=", c->Eax);
+    log_kv(line, &n, " ecx=", c->Ecx);
+    log_kv(line, &n, " esi=", c->Esi);
+    if (c->Eip >= 0x534120 && c->Eip < 0x534200 && !IsBadReadPtr((void *)(c->Esi + 0x20), 4)) {
+        DWORD id = (DWORD)*(unsigned short *)(c->Esi + 0x22);
+        log_kv(line, &n, " model_id=", id);
+        if (!IsBadReadPtr((void *)(c->Esi + 0x1c), 4)) log_kv(line, &n, " entity+1c=", *(DWORD *)(c->Esi + 0x1c));
+        if (!IsBadReadPtr((void *)c->Ecx, 0x20)) {
+            log_kv(line, &n, " rec+0=", *(DWORD *)c->Ecx);
+            log_kv(line, &n, " rec+4=", *(DWORD *)(c->Ecx + 4));
+            log_kv(line, &n, " rec+10=", *(DWORD *)(c->Ecx + 0x10));
+            log_kv(line, &n, " rec+14=", *(DWORD *)(c->Ecx + 0x14));
+        }
+    }
+    log_line(line, "");
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
@@ -84,6 +135,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     HMODULE m = LoadLibraryA(full);
     if (m) {
         log_line("samp.dll loaded OK", "");
+        AddVectoredExceptionHandler(1, av_logger);
     } else {
         char num[12];
         put_num(num, GetLastError());
