@@ -176,28 +176,19 @@ static LONG CALLBACK av_logger(PEXCEPTION_POINTERS ep)
     int n;
     CONTEXT *c = ep->ContextRecord;
     if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
-    if (g_avs >= 12) return try_patch(c) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+    if (try_patch(c)) return EXCEPTION_CONTINUE_EXECUTION;
+    if (g_avs >= 40) return EXCEPTION_CONTINUE_SEARCH;
     g_avs++;
-    n = append(line, 0, "AV:");
+    n = append(line, 0, "UNHANDLED AV:");
     log_kv(line, &n, " eip=", c->Eip);
+    log_kv(line, &n, " rw=", (DWORD)ep->ExceptionRecord->ExceptionInformation[0]);
     log_kv(line, &n, " addr=", (DWORD)ep->ExceptionRecord->ExceptionInformation[1]);
     log_kv(line, &n, " eax=", c->Eax);
     log_kv(line, &n, " ecx=", c->Ecx);
     log_kv(line, &n, " esi=", c->Esi);
-    if (c->Eip >= 0x534120 && c->Eip < 0x534200 && !IsBadReadPtr((void *)(c->Esi + 0x20), 4)) {
-        DWORD id = (DWORD)*(unsigned short *)(c->Esi + 0x22);
-        log_kv(line, &n, " model_id=", id);
-        if (!IsBadReadPtr((void *)(c->Esi + 0x1c), 4)) log_kv(line, &n, " entity+1c=", *(DWORD *)(c->Esi + 0x1c));
-        if (!IsBadReadPtr((void *)c->Ecx, 0x20)) {
-            log_kv(line, &n, " rec+0=", *(DWORD *)c->Ecx);
-            log_kv(line, &n, " rec+4=", *(DWORD *)(c->Ecx + 4));
-            log_kv(line, &n, " rec+10=", *(DWORD *)(c->Ecx + 0x10));
-            log_kv(line, &n, " rec+14=", *(DWORD *)(c->Ecx + 0x14));
-        }
-    }
     log_line(line, "");
-    if (c->Eip >= 0x534120 && c->Eip < 0x534200) { scan_models(); log_stack(c->Esp); }
-    return try_patch(c) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+    if (g_avs <= 8) log_stack(c->Esp);
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 
