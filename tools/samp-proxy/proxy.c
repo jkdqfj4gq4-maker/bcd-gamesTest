@@ -213,10 +213,10 @@ static LONG CALLBACK av_logger(PEXCEPTION_POINTERS ep)
 
 /* Timeline: once a second (for 3 minutes) log how many game models have collision attached.
  * Runs in single-player too, so the two timelines can be compared. Read-only. */
-static void count_models(DWORD *low_col, DWORD *high_rec, DWORD *high_col)
+static void count_models(DWORD *low_col, DWORD *high_rec, DWORD *high_col, DWORD *real)
 {
     DWORD i;
-    *low_col = *high_rec = *high_col = 0;
+    *low_col = *high_rec = *high_col = *real = 0;
     for (i = 0; i < 20000; i++) {
         DWORD *slot = (DWORD *)(0xA9B0C8 + i * 4);
         DWORD rec;
@@ -224,19 +224,57 @@ static void count_models(DWORD *low_col, DWORD *high_rec, DWORD *high_col)
         rec = *slot;
         if (!rec || IsBadReadPtr((void *)rec, 0x18)) continue;
         if (i < 1000) { if (*(DWORD *)(rec + 0x14)) (*low_col)++; }
-        else { (*high_rec)++; if (*(DWORD *)(rec + 0x14)) (*high_col)++; }
+        else {
+            DWORD col = *(DWORD *)(rec + 0x14);
+            (*high_rec)++;
+            if (col) (*high_col)++;
+            if (col && col != (DWORD)g_dummy_col) (*real)++;
+        }
     }
+}
+
+
+static DWORD g_main_tid;
+
+/* Where is the game's main thread right now? (briefly suspend it and read its registers) */
+static void sample_main(DWORD t)
+{
+    HANDLE h;
+    CONTEXT cx;
+    DWORD i;
+    char line[300];
+    int n;
+    DWORD *p = (DWORD *)&cx;
+    for (i = 0; i < sizeof(cx) / 4; i++) p[i] = 0;
+    h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, g_main_tid);
+    if (!h) { log_line("sample: OpenThread failed", ""); return; }
+    if (SuspendThread(h) == (DWORD)-1) { log_line("sample: SuspendThread failed", ""); CloseHandle(h); return; }
+    cx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    if (GetThreadContext(h, &cx)) {
+        n = append(line, 0, "main thread:");
+        log_kv(line, &n, " eip=", cx.Eip);
+        log_kv(line, &n, " esp=", cx.Esp);
+        log_kv(line, &n, " eax=", cx.Eax);
+        log_kv(line, &n, " ecx=", cx.Ecx);
+        log_kv(line, &n, " esi=", cx.Esi);
+        log_line(line, "");
+        log_stack(cx.Esp);
+    } else {
+        log_line("sample: GetThreadContext failed", "");
+    }
+    ResumeThread(h);
+    CloseHandle(h);
 }
 
 static DWORD WINAPI monitor(LPVOID arg)
 {
-    DWORD t, a, b, c, pa = 0xffffffff, pb = 0xffffffff, pc = 0xffffffff;
+    DWORD t, a, b, c, r, pa = 0xffffffff, pb = 0xffffffff, pc = 0xffffffff, pr = 0xffffffff;
     char line[200], num[12];
     int n;
     (void)arg;
     for (t = 0; t < 180; t++) {
-        count_models(&a, &b, &c);
-        if (a != pa || b != pb || c != pc || t % 10 == 0) {
+        count_models(&a, &b, &c, &r);
+        if (a != pa || b != pb || c != pc || r != pr || t % 10 == 0) {
             n = append(line, 0, "t=");
             put_num(num, t); n = append(line, n, num);
             n = append(line, n, "s ids<1000 with_col=");
@@ -245,9 +283,12 @@ static DWORD WINAPI monitor(LPVOID arg)
             put_num(num, b); n = append(line, n, num);
             n = append(line, n, " with_col=");
             put_num(num, c); n = append(line, n, num);
+            n = append(line, n, " real_col=");
+            put_num(num, r); n = append(line, n, num);
             log_line(line, "");
-            pa = a; pb = b; pc = c;
+            pa = a; pb = b; pc = c; pr = r;
         }
+        if (t >= 13 && t <= 46 && t % 3 == 1) sample_main(t);
         Sleep(1000);
     }
     return 0;
@@ -257,6 +298,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
+    g_main_tid = GetCurrentThreadId();
     DisableThreadLibraryCalls(inst);
 
     DWORD len = GetModuleFileNameA(inst, g_dir, MAX_PATH);
