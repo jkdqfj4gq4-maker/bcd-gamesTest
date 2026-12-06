@@ -687,6 +687,100 @@ static DWORD WINAPI chanwatch(LPVOID arg)
 }
 
 
+#include <tlhelp32.h>
+
+static int sw_hex(char *line, int n, const char *label, DWORD v)
+{
+    char num[12];
+    n = append(line, n, label);
+    put_hex(num, v);
+    return append(line, n, num);
+}
+
+static void sw_code(DWORD addr)
+{
+    char line[300];
+    int n, k;
+    n = sw_hex(line, 0, "stackwatch code @", addr);
+    n = append(line, n, ":");
+    if (IsBadReadPtr((void *)addr, 32)) { n = append(line, n, " unreadable"); log_line(line, ""); return; }
+    for (k = 0; k < 8; k++) n = sw_hex(line, n, " ", *(DWORD *)(addr + k * 4));
+    log_line(line, "");
+}
+
+static void sw_threads(DWORD round)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 te;
+    DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    if (snap == INVALID_HANDLE_VALUE) { log_line("stackwatch: no thread snapshot", ""); return; }
+    te.dwSize = sizeof te;
+    if (Thread32First(snap, &te)) do {
+        HANDLE h;
+        CONTEXT cx;
+        DWORD stk[512], got = 0, k, eip = 0, esp = 0, ebp = 0, shown = 0;
+        char line[1500], num[12];
+        int n, ok = 0;
+        if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
+        h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, te.th32ThreadID);
+        if (!h) continue;
+        if (SuspendThread(h) != (DWORD)-1) {
+            cx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+            if (GetThreadContext(h, &cx)) {
+                eip = cx.Eip; esp = cx.Esp; ebp = cx.Ebp; ok = 1;
+                if (!IsBadReadPtr((void *)esp, 16)) {
+                    for (k = 0; k < 512; k++) {
+                        if (IsBadReadPtr((void *)(esp + k * 4), 4)) break;
+                        stk[k] = *(DWORD *)(esp + k * 4);
+                    }
+                    got = k;
+                }
+            }
+            ResumeThread(h);
+        }
+        CloseHandle(h);
+        if (!ok) continue;
+        n = append(line, 0, "stackwatch round ");
+        put_num(num, round); n = append(line, n, num);
+        n = sw_hex(line, n, " tid=", te.th32ThreadID);
+        n = sw_hex(line, n, " eip=", eip);
+        n = sw_hex(line, n, " esp=", esp);
+        n = sw_hex(line, n, " ebp=", ebp);
+        n = append(line, n, " | calls on stack (ret->callee):");
+        for (k = 0; k < got && shown < 22; k++) {
+            DWORD v = stk[k];
+            if (v < 0x401006 || v > 0x860000 || IsBadReadPtr((void *)(v - 6), 6)) continue;
+            if (*(unsigned char *)(v - 5) == 0xE8) {
+                n = sw_hex(line, n, " ", v);
+                n = sw_hex(line, n, "->", v + *(DWORD *)(v - 4));
+                shown++;
+            } else if (*(unsigned char *)(v - 6) == 0xFF && *(unsigned char *)(v - 5) == 0x15) {
+                n = sw_hex(line, n, " ", v);
+                n = sw_hex(line, n, "->[", *(DWORD *)(v - 4));
+                n = append(line, n, "]");
+                shown++;
+            }
+        }
+        log_line(line, "");
+    } while (Thread32Next(snap, &te));
+    CloseHandle(snap);
+}
+
+static DWORD WINAPI stackwatch(LPVOID arg)
+{
+    (void)arg;
+    Sleep(14000);
+    sw_code(0x4087E0); sw_code(0x407480); sw_code(0x40E170); sw_code(0x406A20);
+    sw_threads(1);
+    Sleep(6000);
+    sw_threads(2);
+    Sleep(10000);
+    sw_threads(3);
+    log_line("stackwatch: done", "");
+    return 0;
+}
+
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -722,6 +816,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         log_line("samp.dll loaded OK", "");
         { HANDLE ft = CreateThread(0, 0, fixer, 0, 0, 0); if (ft) CloseHandle(ft); }
         { HANDLE bt = CreateThread(0, 0, bufgrow, 0, 0, 0); if (bt) CloseHandle(bt); }
+        { HANDLE st = CreateThread(0, 0, stackwatch, 0, 0, 0); if (st) CloseHandle(st); }
         { HANDLE wt = CreateThread(0, 0, chanwatch, 0, 0, 0); if (wt) CloseHandle(wt); }
         /* readprobe disabled */
         AddVectoredExceptionHandler(1, av_logger);
