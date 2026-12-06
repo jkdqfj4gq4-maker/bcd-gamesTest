@@ -475,6 +475,54 @@ static DWORD WINAPI fixer(LPVOID arg)
     return 0;
 }
 
+/* Grow the streaming buffers when a streaming entry (size in sectors, table entry +0xC) does not fit.
+ * gta_sa.exe 1.0: ms_streamingBufferSize (sectors) at 0x8E4CA8, ms_pStreamingBuffer[2] at 0x8E4CAC/0x8E4CB0. */
+static DWORD WINAPI bufgrow(LPVOID arg)
+{
+    DWORD t, grown = 0, tries = 0;
+    char line[300], num[12];
+    int n;
+    (void)arg;
+    for (t = 0; t < 900 && grown < 8 && tries < 8; t++) {
+        DWORD base = 0x8e4cc0, op = 0, i, max = 0, maxid = 0, cur, need, bytes;
+        BYTE *buf;
+        Sleep(200);
+        if (!IsBadReadPtr((void *)0x40e1f9, 4)) op = *(DWORD *)0x40e1f9;
+        if (op >= 0x10000 && op < 0x7ff00000) base = op - 0xc;
+        if (IsBadReadPtr((void *)base, 26316 * 20) || IsBadWritePtr((void *)0x8e4ca8, 12)) continue;
+        cur = *(DWORD *)0x8e4ca8;
+        if (!cur || !*(DWORD *)0x8e4cac) continue;
+        for (i = 0; i < 26316; i++) {
+            DWORD sz = *(DWORD *)(base + i * 20 + 12);
+            if (sz > max && sz <= 0x4000) { max = sz; maxid = i; }
+        }
+        need = (max + 0xf) & ~0xfu;
+        if (need <= cur) continue;
+        tries++;
+        bytes = need * 2048 * 2;
+        buf = (BYTE *)VirtualAlloc(0, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        n = append(line, 0, "bufgrow: largest entry id=");
+        put_num(num, maxid); n = append(line, n, num);
+        n = append(line, n, " sectors=");
+        put_hex(num, max); n = append(line, n, num);
+        n = append(line, n, " buffer was ");
+        put_hex(num, cur); n = append(line, n, num);
+        n = append(line, n, " new ");
+        put_hex(num, need); n = append(line, n, num);
+        n = append(line, n, buf ? " new buffer at " : " ALLOC FAILED");
+        if (buf) { put_hex(num, (DWORD)buf); n = append(line, n, num); }
+        log_line(line, "");
+        if (!buf) continue;
+        *(DWORD *)0x8e4cac = (DWORD)buf;
+        *(DWORD *)0x8e4cb0 = (DWORD)buf + need * 2048;
+        *(DWORD *)0x8e4ca8 = need;
+        grown++;
+    }
+    log_line("bufgrow: done", "");
+    return 0;
+}
+
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -509,6 +557,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     if (m) {
         log_line("samp.dll loaded OK", "");
         { HANDLE ft = CreateThread(0, 0, fixer, 0, 0, 0); if (ft) CloseHandle(ft); }
+        { HANDLE bt = CreateThread(0, 0, bufgrow, 0, 0, 0); if (bt) CloseHandle(bt); }
         AddVectoredExceptionHandler(1, av_logger);
     } else {
         char num[12];
