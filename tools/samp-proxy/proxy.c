@@ -493,6 +493,40 @@ static void load_dir(const char *name)
     log_line(line, "");
 }
 
+static HANDLE g_hold_h;
+static volatile LONG g_hold;
+
+static void hold_release(void)
+{
+    if (__sync_lock_test_and_set(&g_hold, 0)) {
+        ResumeThread(g_hold_h);
+        CloseHandle(g_hold_h);
+        log_line("fixer: main thread released", "");
+    }
+}
+
+static DWORD WINAPI hold_guard(LPVOID arg)
+{
+    (void)arg;
+    Sleep(3000);
+    if (g_hold) log_line("fixer: hold guard fired (fixer took over 3 s)", "");
+    hold_release();
+    return 0;
+}
+
+static void hold_take(void)
+{
+    HANDLE h;
+    if (!g_main_tid) return;
+    h = OpenThread(THREAD_SUSPEND_RESUME, FALSE, g_main_tid);
+    if (!h) { log_line("fixer: cannot open the main thread", ""); return; }
+    if (SuspendThread(h) == (DWORD)-1) { CloseHandle(h); log_line("fixer: cannot suspend the main thread", ""); return; }
+    g_hold_h = h;
+    g_hold = 1;
+    log_line("fixer: main thread held while the images are added and read", "");
+    { HANDLE gt = CreateThread(0, 0, hold_guard, 0, 0, 0); if (gt) CloseHandle(gt); }
+}
+
 static DWORD WINAPI fixer(LPVOID arg)
 {
     DWORD t;
@@ -503,6 +537,7 @@ static DWORD WINAPI fixer(LPVOID arg)
         Sleep(2);
         if (!img_has("PLAYER.IMG")) continue;
         if (img_has("GTA3.IMG")) { log_line("fixer: GTA3.IMG already in list", ""); return 0; }
+        hold_take();
         n = append(line, 0, "fixer: bytes at 0x407610:");
         { int i; for (i = 0; i < 8; i++) { n = append(line, n, " "); put_num(num, *(unsigned char *)(0x407610 + i)); n = append(line, n, num); } }
         log_line(line, "");
@@ -516,6 +551,7 @@ static DWORD WINAPI fixer(LPVOID arg)
         log_line(line, "");
         load_dir("MODELS\\GTA3.IMG");
         load_dir("MODELS\\GTA_INT.IMG");
+        hold_release();
         return 0;
     }
     log_line("fixer: gave up waiting for PLAYER.IMG", "");
