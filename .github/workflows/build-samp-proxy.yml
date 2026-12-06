@@ -1,0 +1,63 @@
+name: Build samp proxy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the export list is in the repo
+        run: |
+          test -f tools/samp-proxy/vorbisFile.def || { echo "::error::tools/samp-proxy/vorbisFile.def is missing. Make it with: python3 pecheck.py vorbisfile_orig.dll --def vorbisfile_orig --out vorbisFile.def"; exit 1; }
+          cat tools/samp-proxy/vorbisFile.def
+
+      - name: Get llvm-mingw (latest release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(gh api repos/mstorsjo/llvm-mingw/releases/latest --jq '.assets[].browser_download_url | select(test("ucrt-ubuntu.*x86_64\\.tar\\.xz$"))' | head -n1)
+          test -n "$url" || { echo "no llvm-mingw asset found"; exit 1; }
+          echo "using $url"
+          curl -fsSL "$url" | tar -xJ -C "$RUNNER_TEMP"
+          echo "$(echo "$RUNNER_TEMP"/llvm-mingw-*/bin)" >> "$GITHUB_PATH"
+
+      - name: Build the 32-bit proxy
+        run: |
+          mkdir -p out
+          src=tools/samp-proxy/proxy.c
+          def=tools/samp-proxy/vorbisFile.def
+          common="--target=i686-w64-mingw32 -O2 -shared -fuse-ld=lld"
+          ok=0
+          # no-CRT builds first (only kernel32 imported); the entry name differs between linkers, so try both
+          for entry in "DllMain@12" "_DllMain@12"; do
+            rm -f out/vorbisFile.dll
+            if clang $common -nostdlib -nostartfiles -Wl,--entry="$entry" -o out/vorbisFile.dll $src $def -lkernel32; then
+              echo "built with entry $entry"; ok=1; break
+            fi
+          done
+          # last resort: default C runtime
+          if [ "$ok" = 0 ]; then
+            echo "::warning::no-CRT build failed, trying the default C runtime"
+            clang $common -o out/vorbisFile.dll $src $def -lkernel32 && ok=1
+          fi
+          test "$ok" = 1 || { echo "::error::the proxy would not build"; exit 1; }
+          ls -l out
+
+      - name: Show what we built (type, exports, imports)
+        run: |
+          llvm-readobj --file-headers out/vorbisFile.dll | grep -E "Machine|Format"
+          echo "--- exports"; llvm-readobj --coff-exports out/vorbisFile.dll | grep -E "Name:|Forwarder" | head -80
+          echo "--- imports"; llvm-readobj --coff-imports out/vorbisFile.dll | grep -E "Name:" || echo "(no imports)"
+
+      - name: Publish to the samp-proxy release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view samp-proxy >/dev/null 2>&1 || gh release create samp-proxy --title samp-proxy --notes "Original-code proxy vorbisFile.dll that loads samp.dll (no game files)"
+          gh release upload samp-proxy out/vorbisFile.dll --clobber
