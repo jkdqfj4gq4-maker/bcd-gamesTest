@@ -781,6 +781,61 @@ static DWORD WINAPI stackwatch(LPVOID arg)
 }
 
 
+static void hw_follow(DWORD fn)
+{
+    char line[300];
+    int n, k;
+    DWORD tgt;
+    MEMORY_BASIC_INFORMATION mbi;
+    n = sw_hex(line, 0, "hookwatch fn ", fn);
+    if (IsBadReadPtr((void *)fn, 5) || *(unsigned char *)fn != 0xE9) {
+        n = append(line, n, " does not start with a jmp");
+        log_line(line, "");
+        return;
+    }
+    tgt = fn + 5 + *(DWORD *)(fn + 1);
+    n = sw_hex(line, n, " jumps to ", tgt);
+    log_line(line, "");
+    if (VirtualQuery((void *)tgt, &mbi, sizeof mbi)) {
+        n = sw_hex(line, 0, "hookwatch region of target: allocbase=", (DWORD)mbi.AllocationBase);
+        n = sw_hex(line, n, " base=", (DWORD)mbi.BaseAddress);
+        n = sw_hex(line, n, " size=", (DWORD)mbi.RegionSize);
+        n = sw_hex(line, n, " protect=", (DWORD)mbi.Protect);
+        n = sw_hex(line, n, " type=", (DWORD)mbi.Type);
+        log_line(line, "");
+    }
+    for (k = 0; k < 6; k++) sw_code(tgt + k * 32);
+}
+
+static void hw_modules(void)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+    MODULEENTRY32 me;
+    if (snap == INVALID_HANDLE_VALUE) { log_line("hookwatch: no module snapshot", ""); return; }
+    me.dwSize = sizeof me;
+    if (Module32First(snap, &me)) do {
+        char line[400];
+        int n = append(line, 0, "hookwatch module ");
+        n = append(line, n, me.szModule);
+        n = sw_hex(line, n, " base=", (DWORD)me.modBaseAddr);
+        n = sw_hex(line, n, " size=", me.modBaseSize);
+        log_line(line, "");
+    } while (Module32Next(snap, &me));
+    CloseHandle(snap);
+}
+
+static DWORD WINAPI hookwatch(LPVOID arg)
+{
+    (void)arg;
+    Sleep(13000);
+    hw_modules();
+    hw_follow(0x406A20);
+    hw_follow(0x407480);
+    log_line("hookwatch: done", "");
+    return 0;
+}
+
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -817,6 +872,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         { HANDLE ft = CreateThread(0, 0, fixer, 0, 0, 0); if (ft) CloseHandle(ft); }
         { HANDLE bt = CreateThread(0, 0, bufgrow, 0, 0, 0); if (bt) CloseHandle(bt); }
         { HANDLE st = CreateThread(0, 0, stackwatch, 0, 0, 0); if (st) CloseHandle(st); }
+        { HANDLE hh = CreateThread(0, 0, hookwatch, 0, 0, 0); if (hh) CloseHandle(hh); }
         { HANDLE wt = CreateThread(0, 0, chanwatch, 0, 0, 0); if (wt) CloseHandle(wt); }
         /* readprobe disabled */
         AddVectoredExceptionHandler(1, av_logger);
