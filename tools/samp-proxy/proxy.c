@@ -449,6 +449,50 @@ static int img_has(const char *want)
 
 typedef int (__cdecl *add_img_fn)(const char *, int);
 
+/* slot number of the image whose name contains `want` in the game's image list, or -1 */
+static int img_index(const char *want)
+{
+    int j, q, w, wl = 0;
+    while (want[wl]) wl++;
+    for (j = 0; j < 8; j++) {
+        char *p = (char *)(0x8e48d8 + j * 48);
+        if (IsBadReadPtr(p, 48)) return -1;
+        for (q = 0; q + wl <= 40; q++) {
+            for (w = 0; w < wl; w++) {
+                char c = p[q + w];
+                if (c >= 'a' && c <= 'z') c -= 32;
+                if (c != want[w]) break;
+            }
+            if (w == wl) return j;
+        }
+    }
+    return -1;
+}
+
+typedef void (__cdecl *load_dir_fn)(const char *, int);
+
+/* the game's own directory reader (gta_sa.exe 1.0 0x5B6170) -- only called if its first bytes match */
+static void load_dir(const char *name)
+{
+    static const unsigned char sig[7] = { 0x83, 0xec, 0x3c, 0x8b, 0x44, 0x24, 0x40 };
+    char line[200], num[12];
+    int n, i, slot = img_index(name);
+    if (slot < 0) { log_line("fixer: LoadCdDirectory skipped, image not in list: ", name); return; }
+    if (IsBadReadPtr((void *)0x5b6170, 7)) return;
+    for (i = 0; i < 7; i++)
+        if (((unsigned char *)0x5b6170)[i] != sig[i]) { log_line("fixer: 0x5B6170 is not the directory reader, skipped", ""); return; }
+    ((load_dir_fn)0x5b6170)(name, slot);
+    n = append(line, 0, "fixer: directory read for ");
+    n = append(line, n, name);
+    n = append(line, n, " slot ");
+    put_num(num, (DWORD)slot); n = append(line, n, num);
+    n = append(line, n, ", sized entries now ");
+    put_num(num, count_sized()); n = append(line, n, num);
+    n = append(line, n, ", stream buffer size var ");
+    put_hex(num, *(DWORD *)0x8e4ca8); append(line, n, num);
+    log_line(line, "");
+}
+
 static DWORD WINAPI fixer(LPVOID arg)
 {
     DWORD t;
@@ -470,6 +514,8 @@ static DWORD WINAPI fixer(LPVOID arg)
         n = append(line, 0, "fixer: added GTA_INT.IMG, returned ");
         put_num(num, (DWORD)r); append(line, n, num);
         log_line(line, "");
+        load_dir("MODELS\\GTA3.IMG");
+        load_dir("MODELS\\GTA_INT.IMG");
         return 0;
     }
     log_line("fixer: gave up waiting for PLAYER.IMG", "");
@@ -485,18 +531,20 @@ static DWORD WINAPI bufgrow(LPVOID arg)
     int n;
     (void)arg;
     for (t = 0; t < 900 && grown < 8 && tries < 8; t++) {
-        DWORD base = 0x8e4cc0, op = 0, i, max = 0, maxid = 0, cur, need, bytes;
+        DWORD base = 0x8e4cc0, op = 0, i, max = 0, maxid = 0, cur, need, bytes, want;
         BYTE *buf;
         Sleep(200);
         if (!IsBadReadPtr((void *)0x40e1f9, 4)) op = *(DWORD *)0x40e1f9;
         if (op >= 0x10000 && op < 0x7ff00000) base = op - 0xc;
         if (IsBadReadPtr((void *)base, 26316 * 20) || IsBadWritePtr((void *)0x8e4ca8, 12)) continue;
-        cur = *(DWORD *)0x8e4ca8;
+        cur = (*(DWORD *)0x8e4cb0 - *(DWORD *)0x8e4cac) / 2048;   /* really allocated */
+        want = *(DWORD *)0x8e4ca8;   /* what the game believes */
         if (!cur || !*(DWORD *)0x8e4cac) continue;
         for (i = 0; i < 26316; i++) {
             DWORD sz = *(DWORD *)(base + i * 20 + 12);
             if (sz > max && sz <= 0x4000) { max = sz; maxid = i; }
         }
+        if (want > max && want <= 0x4000) max = want;
         need = (max + 0xf) & ~0xfu;
         if (need <= cur) continue;
         tries++;
@@ -618,7 +666,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         log_line("samp.dll loaded OK", "");
         { HANDLE ft = CreateThread(0, 0, fixer, 0, 0, 0); if (ft) CloseHandle(ft); }
         { HANDLE bt = CreateThread(0, 0, bufgrow, 0, 0, 0); if (bt) CloseHandle(bt); }
-        { HANDLE rt = CreateThread(0, 0, readprobe, 0, 0, 0); if (rt) CloseHandle(rt); }
+        /* readprobe disabled */
         AddVectoredExceptionHandler(1, av_logger);
     } else {
         char num[12];
