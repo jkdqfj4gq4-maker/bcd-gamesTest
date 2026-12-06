@@ -423,6 +423,58 @@ static DWORD WINAPI monitor(LPVOID arg)
     return 0;
 }
 
+/* Fix attempt: in the SA-MP run the game's .img list lacks MODELS\GTA3.IMG and GTA_INT.IMG (single-player
+ * has them in slots 0 and 1), so their directories are never read. Once PLAYER.IMG is in the list (the
+ * gta.dat IMG lines are done, IDE loading and the directory read still to come), add both ourselves with
+ * the game's own CStreaming::AddImageToList (gta_sa.exe 1.0, 0x407610, cdecl: name, bNotPlayerImg). */
+static int img_has(const char *want)
+{
+    int j, q, w, wl = 0;
+    while (want[wl]) wl++;
+    for (j = 0; j < 8; j++) {
+        char *p = (char *)(0x8e48d8 + j * 48);
+        if (IsBadReadPtr(p, 48)) return 0;
+        for (q = 0; q + wl <= 40; q++) {
+            for (w = 0; w < wl; w++) {
+                char c = p[q + w];
+                if (c >= 'a' && c <= 'z') c -= 32;
+                if (c != want[w]) break;
+            }
+            if (w == wl) return 1;
+        }
+    }
+    return 0;
+}
+
+typedef int (__cdecl *add_img_fn)(const char *, int);
+
+static DWORD WINAPI fixer(LPVOID arg)
+{
+    DWORD t;
+    char line[200], num[12];
+    int n, r;
+    (void)arg;
+    for (t = 0; t < 30000; t++) {
+        Sleep(2);
+        if (!img_has("PLAYER.IMG")) continue;
+        if (img_has("GTA3.IMG")) { log_line("fixer: GTA3.IMG already in list", ""); return 0; }
+        n = append(line, 0, "fixer: bytes at 0x407610:");
+        { int i; for (i = 0; i < 8; i++) { n = append(line, n, " "); put_num(num, *(unsigned char *)(0x407610 + i)); n = append(line, n, num); } }
+        log_line(line, "");
+        r = ((add_img_fn)0x407610)("MODELS\\GTA3.IMG", 1);
+        n = append(line, 0, "fixer: added GTA3.IMG, returned ");
+        put_num(num, (DWORD)r); append(line, n, num);
+        log_line(line, "");
+        r = ((add_img_fn)0x407610)("MODELS\\GTA_INT.IMG", 1);
+        n = append(line, 0, "fixer: added GTA_INT.IMG, returned ");
+        put_num(num, (DWORD)r); append(line, n, num);
+        log_line(line, "");
+        return 0;
+    }
+    log_line("fixer: gave up waiting for PLAYER.IMG", "");
+    return 0;
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -456,6 +508,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     HMODULE m = LoadLibraryA(full);
     if (m) {
         log_line("samp.dll loaded OK", "");
+        { HANDLE ft = CreateThread(0, 0, fixer, 0, 0, 0); if (ft) CloseHandle(ft); }
         AddVectoredExceptionHandler(1, av_logger);
     } else {
         char num[12];
