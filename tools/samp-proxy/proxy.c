@@ -266,6 +266,37 @@ static void sample_main(DWORD t)
     CloseHandle(h);
 }
 
+
+static void dump_words(const char *name, DWORD addr, int count)
+{
+    char line[300], num[12];
+    int n, i;
+    n = append(line, 0, name);
+    put_hex(num, addr); n = append(line, n, num);
+    n = append(line, n, ":");
+    for (i = 0; i < count; i++) {
+        n = append(line, n, " ");
+        if (IsBadReadPtr((void *)(addr + i * 4), 4)) { n = append(line, n, "unreadable"); break; }
+        put_hex(num, *(DWORD *)(addr + i * 4));
+        n = append(line, n, num);
+    }
+    log_line(line, "");
+}
+
+/* The game's disk-read channels and streaming buffers (gta_sa.exe 1.0 layout; read-only). */
+static void dump_stream(void)
+{
+    DWORD ch = 0;
+    if (!IsBadReadPtr((void *)0x8e3ffc, 4)) ch = *(DWORD *)0x8e3ffc;
+    dump_words("stream state @", 0x8e3fe0, 8);
+    dump_words("stream buffers @", 0x8e4ca0, 8);
+    dump_words("loading channels @", 0x8e4a60, 28);
+    if (ch) {
+        dump_words("cdstream ch0 @", ch, 12);
+        dump_words("cdstream ch1 @", ch + 0x30, 12);
+    }
+}
+
 static DWORD WINAPI monitor(LPVOID arg)
 {
     DWORD t, a, b, c, r, pa = 0xffffffff, pb = 0xffffffff, pc = 0xffffffff, pr = 0xffffffff;
@@ -288,7 +319,7 @@ static DWORD WINAPI monitor(LPVOID arg)
             log_line(line, "");
             pa = a; pb = b; pc = c; pr = r;
         }
-        if (t >= 13 && t <= 46 && t % 3 == 1) sample_main(t);
+        if (t == 15 || t == 25 || t == 45) dump_stream();
         Sleep(1000);
     }
     return 0;
