@@ -1,0 +1,55 @@
+name: Build bass stub
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get llvm-mingw (latest release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(gh api repos/mstorsjo/llvm-mingw/releases/latest --jq '.assets[].browser_download_url | select(test("ucrt-ubuntu.*x86_64\\.tar\\.xz$"))' | head -n1)
+          test -n "$url" || { echo "no llvm-mingw asset found"; exit 1; }
+          echo "using $url"
+          curl -fsSL "$url" | tar -xJ -C "$RUNNER_TEMP"
+          echo "$(echo "$RUNNER_TEMP"/llvm-mingw-*/bin)" >> "$GITHUB_PATH"
+
+      - name: Build the 32-bit stub
+        run: |
+          mkdir -p out
+          src=tools/bass-stub/bass_stub.c
+          def=tools/bass-stub/bass.def
+          common="--target=i686-w64-mingw32 -O2 -shared -fuse-ld=lld -nostdlib -nostartfiles"
+          ok=0
+          # the entry symbol name differs between linkers, so try both
+          for entry in "DllMain@12" "_DllMain@12"; do
+            rm -f out/bass.dll
+            if clang $common -Wl,--entry="$entry" -o out/bass.dll $src $def; then
+              echo "built with entry $entry"; ok=1; break
+            fi
+          done
+          test "$ok" = 1 || { echo "::error::the stub would not build"; exit 1; }
+          ls -l out
+
+      - name: Show what we built (type, exports, imports)
+        run: |
+          llvm-readobj --file-headers out/bass.dll | grep -E "Machine|Format"
+          echo "--- exports"; llvm-readobj --coff-exports out/bass.dll | grep -E "Name:"
+          echo "--- imports"; llvm-readobj --coff-imports out/bass.dll | grep -E "Name:" || echo "(no imports)"
+          echo "--- ret sizes (should match the comments in bass_stub.c)"
+          llvm-objdump -d out/bass.dll | grep -E "^[0-9a-f]+ <|retl" | paste - - | head -40 || true
+
+      - name: Publish to the bass-stub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view bass-stub >/dev/null 2>&1 || gh release create bass-stub --title bass-stub --notes "Original-code stub of BASS.dll (the 17 functions SA-MP imports, all return 0)"
+          gh release upload bass-stub out/bass.dll --clobber
