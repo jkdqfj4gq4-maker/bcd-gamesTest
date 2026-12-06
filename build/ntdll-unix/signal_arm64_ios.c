@@ -3195,6 +3195,25 @@ static int ios_mach_syscall_try_active( uintptr_t teb, uint64_t sp )
     return ks < frame && sp >= ks && sp <= frame;
 }
 
+/* diagnostic: which system call keeps failing inside its __TRY. Arm64 syscall_frame: x[29] first, then fp, lr, sp, pc. */
+static void ios_mach_syscall_dump( uintptr_t teb )
+{
+    static volatile unsigned long n;
+    const uint64_t base = (uint64_t)teb + offsetof( TEB, GdiTebBatch );
+    uint64_t frame = 0, x[9] = {0}, lr = 0, pc = 0;
+    unsigned long c = __sync_add_and_fetch( &n, 1 );
+    int i;
+
+    if (!(c <= 6 || c % 50000 == 0)) return;
+    if (!ios_exc_read64( base + offsetof( struct ntdll_thread_data, syscall_frame ), &frame ) || !frame) return;
+    for (i = 0; i < 9; i++) ios_exc_read64( frame + 8 * i, &x[i] );
+    ios_exc_read64( frame + 29 * 8 + 8, &lr );
+    ios_exc_read64( frame + 29 * 8 + 24, &pc );
+    dprintf( STDERR_FILENO, "[syscall-try] repeat #%lu frame=0x%llx x8(syscall)=0x%llx x0=0x%llx x1=0x%llx x2=0x%llx x3=0x%llx lr=0x%llx pc=0x%llx\n",
+             c, (unsigned long long)frame, (unsigned long long)x[8], (unsigned long long)x[0], (unsigned long long)x[1],
+             (unsigned long long)x[2], (unsigned long long)x[3], (unsigned long long)lr, (unsigned long long)pc );
+}
+
 /* madeira-bcd (round 630, agent U S5; Bendy and the Ink Machine 4A181J, Schedule I NGN052, Slay the Spire 2 62ZBCW): for the thread
  * sampler (server_ios.c), the user-mode pc, lr and sp and the system call number a thread entered its last system call with (its syscall
  * frame at the top of its kernel stack), read through the kernel. For a thread parked in a wait this is where the game waits (the
@@ -7222,6 +7241,7 @@ skip_reclaim_band: ;
                         if (ios_mach_syscall_try_active( thread_teb, __darwin_arm_thread_state64_get_sp(state) ))
                         {
                             static volatile int try_said;
+                            ios_mach_syscall_dump( thread_teb );
                             if (stuck_page == fpage && __sync_add_and_fetch( &try_said, 1 ) <= 4)
                                 dprintf( STDERR_FILENO, "[fault-stuck] page 0x%llx pc 0x%llx: a repeated fault inside a system call with a "
                                                         "__TRY; the call fails each time, not a livelock (round 630)\n",
