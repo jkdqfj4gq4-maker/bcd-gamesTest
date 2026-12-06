@@ -6514,9 +6514,65 @@ jobs:
           path: wine/build-arm64ec
           key: wine-arm64ec-${{ steps.winerev.outputs.sha }}-v1
 
+      - name: Extra Wine DLLs cache key  # ghp-cache:extras
+        id: extrakey
+        shell: bash
+        run: echo "tree=$(git rev-parse HEAD:app/Madeira/arm64ec-windows)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore extra Wine DLLs
+        id: extracache
+        uses: actions/cache/restore@v4
+        with:
+          path: extra-out
+          key: wine-extras-v1-${{ steps.winerev.outputs.sha }}-${{ steps.extrakey.outputs.tree }}-${{ hashFiles('tools/build-wine-extra-dlls.sh', 'tools/patch-wine-*.py', 'tools/verify-*.py') }}
+
+      - name: Install the cached extra Wine DLLs
+        if: steps.extracache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          rsync -a extra-out/files/ app/Madeira/arm64ec-windows/
+          echo "::notice::extra Wine DLLs from cache: $(wc -l < extra-out/list.txt | tr -d ' ') files"
+
+      - name: Snapshot arm64ec-windows before the extra DLLs
+        if: steps.extracache.outputs.cache-hit != 'true'
+        shell: bash
+        run: (cd app/Madeira/arm64ec-windows && find . -type f -exec shasum -a 256 {} + | sort -k2) > "$RUNNER_TEMP/extras-pre.txt"
+
       - name: Build extra Wine DLLs for arm64ec
+        id: extrabuild
+        if: steps.extracache.outputs.cache-hit != 'true'
         continue-on-error: true
-        run: bash tools/build-wine-extra-dlls.sh "$GITHUB_WORKSPACE/wine/build-native"
+        shell: bash
+        run: |
+          set -o pipefail
+          bash tools/build-wine-extra-dlls.sh "$GITHUB_WORKSPACE/wine/build-native" 2>&1 | tee "$RUNNER_TEMP/extras-build.log"
+
+      - name: Pack the extra Wine DLLs for the cache
+        id: extrapack
+        if: steps.extracache.outputs.cache-hit != 'true' && steps.extrabuild.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          if grep -q -E "did not build|NOT built|::error::|\(failed:" "$RUNNER_TEMP/extras-build.log"; then
+            echo "::warning::some extra DLL did not build; not caching a partial set"; exit 0
+          fi
+          (cd app/Madeira/arm64ec-windows && find . -type f -exec shasum -a 256 {} + | sort -k2) > "$RUNNER_TEMP/extras-post.txt"
+          comm -13 "$RUNNER_TEMP/extras-pre.txt" "$RUNNER_TEMP/extras-post.txt" | sed 's/^[0-9a-f]*  //' > "$RUNNER_TEMP/extras-list.txt"
+          n=$(wc -l < "$RUNNER_TEMP/extras-list.txt" | tr -d ' ')
+          [ "$n" -gt 20 ] || { echo "::warning::only $n new or changed files; not caching"; exit 0; }
+          rm -rf extra-out; mkdir -p extra-out/files
+          rsync -a --files-from="$RUNNER_TEMP/extras-list.txt" app/Madeira/arm64ec-windows/ extra-out/files/
+          cp "$RUNNER_TEMP/extras-list.txt" extra-out/list.txt
+          du -sh extra-out
+          echo "ok=1" >> "$GITHUB_OUTPUT"
+
+      - name: Save extra Wine DLLs
+        if: steps.extrapack.outputs.ok == '1'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: extra-out
+          key: wine-extras-v1-${{ steps.winerev.outputs.sha }}-${{ steps.extrakey.outputs.tree }}-${{ hashFiles('tools/build-wine-extra-dlls.sh', 'tools/patch-wine-*.py', 'tools/verify-*.py') }}
 
       # madeira-bcd (build 663): the 64-bit kernel32 whose GetTickCount and GetTickCount64 read KUSER_SHARED_DATA where BCD keeps it,
       # not at 0x7ffe0000, where every read was a Mach exception (RDR2: about 20,000 a second). Built by the step above next to the shipped
