@@ -1083,6 +1083,101 @@ static void crashdump_install(void)
 }
 
 
+/* shared dummy CColModel: box min -0.5, max 0.5, sphere centre 0 radius 0.87, no col data (0x30 bytes) */
+static DWORD cd_col[12] = { 0xBF000000, 0xBF000000, 0xBF000000, 0x3F000000, 0x3F000000, 0x3F000000,
+                            0, 0, 0, 0x3F5EB852, 0, 0 };
+static volatile LONG colfix_count = 0;
+
+static LONG WINAPI colfix_veh(EXCEPTION_POINTERS *ep)
+{
+    CONTEXT *c;
+    DWORD eip, mi = 0, id = 0;
+    char line[200];
+    int n;
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    c = ep->ContextRecord;
+    eip = c->Eip;
+    if (eip == 0x5c0164) {
+        if (c->Eax != 0xc) return EXCEPTION_CONTINUE_SEARCH;
+        mi = c->Ecx;
+    } else if (eip == 0x5c0117) {
+        id = c->Edx & 0xffff;
+        if (c->Ecx != 0 || !cd_readable(0xa9b0c8 + id * 4, 4)) return EXCEPTION_CONTINUE_SEARCH;
+        mi = *(DWORD *)(0xa9b0c8 + id * 4);
+    } else {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (!cd_readable(mi, 0x18) || *(DWORD *)(mi + 0x14) != 0) return EXCEPTION_CONTINUE_SEARCH;
+    *(DWORD *)(mi + 0x14) = (DWORD)(DWORD_PTR)cd_col;
+    if (eip == 0x5c0164) c->Eax = (DWORD)(DWORD_PTR)cd_col + 0xc;
+    else c->Ecx = (DWORD)(DWORD_PTR)cd_col;
+    if (InterlockedIncrement(&colfix_count) <= 25) {
+        n = append(line, 0, "colfix: gave a dummy collision to modelinfo");
+        n = cd_kv(line, n, "ptr", mi);
+        n = cd_kv(line, n, "at_eip", eip);
+        log_line(line, "");
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static DWORD WINAPI colsweep(LPVOID arg)
+{
+    DWORD t, id, total = 0, logged = 0;
+    (void)arg;
+    Sleep(13000);
+    for (t = 0; t < 230; t++) {
+        DWORD filled = 0, first = 0, last = 0;
+        if (cd_readable(0xa9b0c8, 20000 * 4)) {
+            for (id = 0; id < 20000; id++) {
+                DWORD mi = *(DWORD *)(0xa9b0c8 + id * 4);
+                DWORD vt;
+                if (mi < 0x10000 || mi >= 0x7ff00000 || (mi & 3)) continue;
+                vt = *(DWORD *)mi;
+                if (vt < 0x400000 || vt >= 0x860000) continue;
+                if (*(DWORD *)(mi + 0x14) != 0) continue;
+                if (!cd_readable(mi, 0x18)) continue;
+                *(DWORD *)(mi + 0x14) = (DWORD)(DWORD_PTR)cd_col;
+                if (!filled) first = id;
+                last = id;
+                filled++;
+            }
+        }
+        if (filled) {
+            char line[200], num[12];
+            int n;
+            total += filled;
+            if (logged++ < 25) {
+                n = append(line, 0, "colsweep: filled ");
+                put_num(num, filled); n = append(line, n, num);
+                n = append(line, n, " null collisions, ids ");
+                put_num(num, first); n = append(line, n, num);
+                n = append(line, n, "..");
+                put_num(num, last); n = append(line, n, num);
+                n = append(line, n, ", total ");
+                put_num(num, total); n = append(line, n, num);
+                n = append(line, n, " at t=");
+                put_num(num, 13000 + t * 300); n = append(line, n, num);
+                n = append(line, n, "ms");
+                log_line(line, "");
+            }
+        }
+        Sleep(300);
+    }
+    log_line("colsweep: done", "");
+    return 0;
+}
+
+static void colfix_install(void)
+{
+    HMODULE km = GetModuleHandleA("kernel32.dll");
+    cd_addveh_t f = km ? (cd_addveh_t)GetProcAddress(km, "AddVectoredExceptionHandler") : 0;
+    if (f) f(1, colfix_veh);
+    { HANDLE ct = CreateThread(0, 0, colsweep, 0, 0, 0); if (ct) CloseHandle(ct); }
+    log_line("colfix: handler and sweep installed", "");
+}
+
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -1122,6 +1217,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         { HANDLE hh = CreateThread(0, 0, hookwatch, 0, 0, 0); if (hh) CloseHandle(hh); }
         { HANDLE rt = CreateThread(0, 0, repair, 0, 0, 0); if (rt) CloseHandle(rt); }
         crashdump_install();
+        colfix_install();
         { HANDLE wt = CreateThread(0, 0, chanwatch, 0, 0, 0); if (wt) CloseHandle(wt); }
         /* readprobe disabled */
         AddVectoredExceptionHandler(1, av_logger);
