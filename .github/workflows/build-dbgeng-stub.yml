@@ -1,0 +1,52 @@
+name: Build dbgeng stub
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get llvm-mingw (latest release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(gh api repos/mstorsjo/llvm-mingw/releases/latest --jq '.assets[].browser_download_url | select(test("ucrt-ubuntu.*x86_64\\.tar\\.xz$"))' | head -n1)
+          test -n "$url" || { echo "no llvm-mingw asset found"; exit 1; }
+          echo "using $url"
+          curl -fsSL "$url" | tar -xJ -C "$RUNNER_TEMP"
+          echo "$(echo "$RUNNER_TEMP"/llvm-mingw-*/bin)" >> "$GITHUB_PATH"
+
+      - name: Build the stub for each architecture
+        run: |
+          mkdir -p out
+          src=tools/dbgeng-stub/dbgeng_stub.c
+          flags="-O2 -shared -nostdlib -nostartfiles -fuse-ld=lld"
+          clang --target=x86_64-w64-mingw32  $flags -Wl,--entry=DllMain -o out/dbgeng-x64.dll   $src || echo "::warning::x64 build failed"
+          clang --target=aarch64-w64-mingw32 $flags -Wl,--entry=DllMain -o out/dbgeng-arm64.dll $src || echo "::warning::arm64 build failed"
+          # ARM64EC: try the bare build first, then one with the default C runtime
+          clang --target=arm64ec-w64-mingw32 $flags -Wl,-m,arm64ecpe -Wl,--entry=DllMain -o out/dbgeng-arm64ec.dll $src \
+            || clang --target=arm64ec-w64-mingw32 -O2 -shared -fuse-ld=lld -Wl,-m,arm64ecpe -o out/dbgeng-arm64ec.dll $src \
+            || echo "::warning::arm64ec build failed"
+          ls -l out
+
+      - name: Show what we built (type and imports)
+        run: |
+          for f in out/*.dll; do
+            echo "=== $f"
+            llvm-readobj --file-headers "$f" | grep -E "Machine|Format" || true
+            llvm-readobj --coff-exports "$f" | grep -E "Name:" || true
+            llvm-readobj --coff-imports "$f" | grep -E "Name:" || echo "(no imports)"
+          done
+
+      - name: Publish to the dbgeng-stub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view dbgeng-stub >/dev/null 2>&1 || gh release create dbgeng-stub --title dbgeng-stub --notes "Original-code stub of dbgeng.dll (DebugCreate only)"
+          gh release upload dbgeng-stub out/*.dll --clobber
