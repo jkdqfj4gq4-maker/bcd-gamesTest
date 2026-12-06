@@ -147,13 +147,36 @@ static void log_stack(DWORD esp)
     if (k % 15) log_line(line, "");
 }
 
+
+/* Workaround: the game asks for the bounding box of a model whose collision is not loaded yet
+ * (gta_sa.exe 0x534134). Give that model an all-zero placeholder collision and retry; the real
+ * collision replaces it when the game loads it. */
+static DWORD g_dummy_col[64];
+static int g_patched;
+
+static int try_patch(CONTEXT *c)
+{
+    char line[200];
+    int n;
+    if (c->Eip != 0x534134 || c->Eax != 0 || !c->Ecx || IsBadWritePtr((void *)(c->Ecx + 0x14), 4)) return 0;
+    *(DWORD *)(c->Ecx + 0x14) = (DWORD)g_dummy_col;
+    c->Eax = (DWORD)g_dummy_col;
+    if (g_patched < 6 && !IsBadReadPtr((void *)(c->Esi + 0x20), 4)) {
+        n = append(line, 0, "patched null collision, model_id=");
+        put_hex(line + n, (DWORD)*(unsigned short *)(c->Esi + 0x22)); n += 10;
+        log_line(line, "");
+    }
+    g_patched++;
+    return 1;
+}
+
 static LONG CALLBACK av_logger(PEXCEPTION_POINTERS ep)
 {
     char line[300];
     int n;
     CONTEXT *c = ep->ContextRecord;
     if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
-    if (g_avs >= 12) return EXCEPTION_CONTINUE_SEARCH;
+    if (g_avs >= 12) return try_patch(c) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
     g_avs++;
     n = append(line, 0, "AV:");
     log_kv(line, &n, " eip=", c->Eip);
@@ -174,7 +197,7 @@ static LONG CALLBACK av_logger(PEXCEPTION_POINTERS ep)
     }
     log_line(line, "");
     if (c->Eip >= 0x534120 && c->Eip < 0x534200) { scan_models(); log_stack(c->Esp); }
-    return EXCEPTION_CONTINUE_SEARCH;
+    return try_patch(c) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
 
 
