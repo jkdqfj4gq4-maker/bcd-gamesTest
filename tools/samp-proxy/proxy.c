@@ -887,6 +887,60 @@ static DWORD WINAPI hookwatch(LPVOID arg)
 }
 
 
+static DWORD WINAPI repair(LPVOID arg)
+{
+    DWORD t, fixed = 0;
+    (void)arg;
+    for (t = 0; t < 6000 && fixed < 40; t++) {
+        DWORD ch;
+        Sleep(10);
+        for (ch = 0; ch < 2; ch++) {
+            DWORD *r = (DWORD *)(0x8e4a60 + ch * 0x98);
+            DWORD bufmax, k, sum = 0, first_ofs = 0, ok = 1, oldofs, oldsec;
+            char line[300], num[12];
+            int n;
+            if (IsBadReadPtr(r, 0x98) || IsBadReadPtr((void *)0x8e4ca8, 4)) continue;
+            bufmax = *(DWORD *)0x8e4ca8;
+            if (bufmax == 0 || bufmax > 0x100000 || r[0x23] <= bufmax) continue;
+            for (k = 0; k < 16 && r[k] != 0xffffffff; k++) {
+                DWORD id = r[k], ent, img, size;
+                if (id >= 26316) { ok = 0; break; }
+                ent = 0x8e4cc0 + id * 20;
+                if (IsBadReadPtr((void *)ent, 20)) { ok = 0; break; }
+                size = *(DWORD *)(ent + 0xC);
+                img = *(unsigned char *)(ent + 7);
+                if (!size || img >= 8 || IsBadReadPtr((void *)(0x8e4904 + img * 48), 4)) { ok = 0; break; }
+                if (k == 0) first_ofs = *(DWORD *)(0x8e4904 + img * 48) + *(DWORD *)(ent + 8);
+                sum += size;
+            }
+            if (!ok || k == 0 || sum == 0 || sum > bufmax) continue;
+            oldofs = r[0x22]; oldsec = r[0x23];
+            r[0x23] = sum;
+            r[0x22] = first_ofs;
+            fixed++;
+            n = append(line, 0, "repair: channel ");
+            put_num(num, ch); n = append(line, n, num);
+            n = append(line, n, " first id ");
+            put_hex(num, r[0]); n = append(line, n, num);
+            n = append(line, n, " sectors ");
+            put_hex(num, oldsec); n = append(line, n, num);
+            n = append(line, n, " -> ");
+            put_hex(num, sum); n = append(line, n, num);
+            n = append(line, n, ", offset ");
+            put_hex(num, oldofs); n = append(line, n, num);
+            n = append(line, n, " -> ");
+            put_hex(num, first_ofs); n = append(line, n, num);
+            n = append(line, n, " at t=");
+            put_num(num, t * 10); n = append(line, n, num);
+            n = append(line, n, "ms");
+            log_line(line, "");
+        }
+    }
+    log_line("repair: done", "");
+    return 0;
+}
+
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -924,6 +978,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         { HANDLE bt = CreateThread(0, 0, bufgrow, 0, 0, 0); if (bt) CloseHandle(bt); }
         { HANDLE st = CreateThread(0, 0, stackwatch, 0, 0, 0); if (st) CloseHandle(st); }
         { HANDLE hh = CreateThread(0, 0, hookwatch, 0, 0, 0); if (hh) CloseHandle(hh); }
+        { HANDLE rt = CreateThread(0, 0, repair, 0, 0, 0); if (rt) CloseHandle(rt); }
         { HANDLE wt = CreateThread(0, 0, chanwatch, 0, 0, 0); if (wt) CloseHandle(wt); }
         /* readprobe disabled */
         AddVectoredExceptionHandler(1, av_logger);
