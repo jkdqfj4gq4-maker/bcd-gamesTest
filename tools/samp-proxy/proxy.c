@@ -152,6 +152,49 @@ static LONG CALLBACK av_logger(PEXCEPTION_POINTERS ep)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+
+/* Timeline: once a second (for 3 minutes) log how many game models have collision attached.
+ * Runs in single-player too, so the two timelines can be compared. Read-only. */
+static void count_models(DWORD *low_col, DWORD *high_rec, DWORD *high_col)
+{
+    DWORD i;
+    *low_col = *high_rec = *high_col = 0;
+    for (i = 0; i < 20000; i++) {
+        DWORD *slot = (DWORD *)(0xA9B0C8 + i * 4);
+        DWORD rec;
+        if (IsBadReadPtr(slot, 4)) continue;
+        rec = *slot;
+        if (!rec || IsBadReadPtr((void *)rec, 0x18)) continue;
+        if (i < 1000) { if (*(DWORD *)(rec + 0x14)) (*low_col)++; }
+        else { (*high_rec)++; if (*(DWORD *)(rec + 0x14)) (*high_col)++; }
+    }
+}
+
+static DWORD WINAPI monitor(LPVOID arg)
+{
+    DWORD t, a, b, c, pa = 0xffffffff, pb = 0xffffffff, pc = 0xffffffff;
+    char line[200], num[12];
+    int n;
+    (void)arg;
+    for (t = 0; t < 180; t++) {
+        count_models(&a, &b, &c);
+        if (a != pa || b != pb || c != pc || t % 10 == 0) {
+            n = append(line, 0, "t=");
+            put_num(num, t); n = append(line, n, num);
+            n = append(line, n, "s ids<1000 with_col=");
+            put_num(num, a); n = append(line, n, num);
+            n = append(line, n, "  ids>=1000 records=");
+            put_num(num, b); n = append(line, n, num);
+            n = append(line, n, " with_col=");
+            put_num(num, c); n = append(line, n, num);
+            log_line(line, "");
+            pa = a; pb = b; pc = c;
+        }
+        Sleep(1000);
+    }
+    return 0;
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -163,6 +206,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     g_dir[len] = 0;
 
     log_line("proxy attached, command line: ", GetCommandLineA());
+    {
+        HANDLE th = CreateThread(0, 0, monitor, 0, 0, 0);
+        if (th) CloseHandle(th);
+    }
 
     if (!has_arg(GetCommandLineA(), "-c")) {
         log_line("no -c argument (not started by the SA-MP launcher), samp.dll not loaded", "");
