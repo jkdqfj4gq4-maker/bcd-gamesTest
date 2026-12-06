@@ -6578,11 +6578,17 @@ jobs:
 
       # The native ARM64 shell32 navigation-pane guard ships under its own name with a separate opt-in.
       - name: Build the rebuilt 64-bit Wine set (env.MADEIRA_WIN64_FRESH)
+        id: winefreshbuild  # ghp-fix:winefresh
         continue-on-error: true
         run: bash tools/build-wine-fresh-dlls.sh "$GITHUB_WORKSPACE/wine/build-native"
 
+      - name: Size of the wine-fresh build trees
+        if: steps.winefreshcache.outputs.cache-hit != 'true' && steps.winefreshbuild.outcome == 'success'
+        continue-on-error: true
+        run: du -sh wine-fresh; du -sh wine-fresh/* | sort -h | tail -5
+
       - name: Save the rebuilt 64-bit Wine set's build trees
-        if: steps.winefreshcache.outputs.cache-hit != 'true' && hashFiles('wine-fresh/build-arm64ec/dlls/ntdll/arm64ec-windows/ntdll.dll') != ''
+        if: steps.winefreshcache.outputs.cache-hit != 'true' && steps.winefreshbuild.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
