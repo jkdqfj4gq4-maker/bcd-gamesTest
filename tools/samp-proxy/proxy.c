@@ -302,17 +302,22 @@ static void dump_stream(void)
  * Dump the entry the stuck read belongs to, and count entries with absurd sizes. */
 static void dump_streaminfo(void)
 {
-    DWORD i, big = 0, shown = 0;
+    DWORD i, big = 0, nonzero = 0, shown = 0, base = 0x8e4cc0, op = 0;
     char line[300], num[12];
     int n;
-    dump_words("streaminfo[20261] @", 0x8e4cc0 + 20261 * 20, 5);
-    dump_words("streaminfo[20260] @", 0x8e4cc0 + 20260 * 20, 5);
-    dump_words("streaminfo[20262] @", 0x8e4cc0 + 20262 * 20, 5);
-    dump_words("streaminfo[0] @", 0x8e4cc0, 5);
-    dump_words("streaminfo[20000] @", 0x8e4cc0 + 20000 * 20, 5);
+    if (!IsBadReadPtr((void *)0x40e1f9, 4)) op = *(DWORD *)0x40e1f9;
+    dump_words("code operand (stock 0x8e4ccc) @", 0x40e1f9, 1);
+    if (op >= 0x10000 && op < 0x7ff00000) base = op - 0xc;
+    n = append(line, 0, "streaming table base used: ");
+    put_hex(num, base); append(line, n, num);
+    log_line(line, "");
+    dump_words("streaminfo[20261] @", base + 20261 * 20, 5);
+    dump_words("streaminfo[400] @", base + 400 * 20, 5);
+    dump_words("streaminfo[3991] @", base + 3991 * 20, 5);
     for (i = 0; i < 26316; i++) {
-        DWORD *e = (DWORD *)(0x8e4cc0 + i * 20);
+        DWORD *e = (DWORD *)(base + i * 20);
         if (IsBadReadPtr(e, 20)) break;
+        if (e[3]) nonzero++;
         if (e[3] > 0x4000) {
             big++;
             if (shown < 6) {
@@ -327,7 +332,9 @@ static void dump_streaminfo(void)
             }
         }
     }
-    n = append(line, 0, "streaming entries with size > 0x4000 sectors: ");
+    n = append(line, 0, "entries with size: ");
+    put_num(num, nonzero); n = append(line, n, num);
+    n = append(line, n, ", size > 0x4000 sectors: ");
     put_num(num, big); append(line, n, num);
     log_line(line, "");
 }
