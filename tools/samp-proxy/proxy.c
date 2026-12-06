@@ -9,6 +9,7 @@
  * single-player launches are left alone. Writes samp_proxy.log next to the DLL.
  * Original code. No CRT, only kernel32. */
 #include <windows.h>
+#include <tlhelp32.h>
 
 static char g_dir[MAX_PATH];
 
@@ -523,6 +524,65 @@ static DWORD WINAPI bufgrow(LPVOID arg)
 }
 
 
+/* Find the stuck read's arguments: suspend each thread only long enough to copy what we need (no API calls
+ * that could take a lock while it is suspended), resume it, then log. */
+static DWORD WINAPI readprobe(LPVOID arg)
+{
+    DWORD round, pid = GetCurrentProcessId(), me = GetCurrentThreadId();
+    (void)arg;
+    for (round = 0; round < 3; round++) {
+        HANDLE snap;
+        THREADENTRY32 te;
+        Sleep(round == 0 ? 15000 : 5000);
+        snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (snap == INVALID_HANDLE_VALUE) { log_line("readprobe: no thread snapshot", ""); continue; }
+        te.dwSize = sizeof(te);
+        if (Thread32First(snap, &te)) do {
+            HANDLE h;
+            CONTEXT cx;
+            DWORD i, k, *q = (DWORD *)&cx, b0, b1, found = 0, hit[8];
+            char line[300], num[12];
+            int n;
+            if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
+            h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, te.th32ThreadID);
+            if (!h) continue;
+            for (i = 0; i < sizeof(cx) / 4; i++) q[i] = 0;
+            cx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+            b0 = IsBadReadPtr((void *)0x8e4cac, 8) ? 0 : *(DWORD *)0x8e4cac;
+            b1 = IsBadReadPtr((void *)0x8e4cac, 8) ? 0 : *(DWORD *)0x8e4cb0;
+            if (SuspendThread(h) != (DWORD)-1) {
+                if (GetThreadContext(h, &cx)) {
+                    for (i = 1; i < 2048 && !found; i++) {
+                        DWORD *s = (DWORD *)(cx.Esp + i * 4);
+                        if (IsBadReadPtr(s - 1, 24)) break;
+                        if (b0 && (s[0] == b0 || s[0] == b1)) {
+                            found = 1;
+                            hit[0] = cx.Eip; hit[1] = i; hit[2] = s[-1]; hit[3] = s[0];
+                            hit[4] = s[1]; hit[5] = s[2]; hit[6] = s[3]; hit[7] = s[4];
+                        }
+                    }
+                }
+                ResumeThread(h);
+            }
+            CloseHandle(h);
+            if (found) {
+                n = append(line, 0, "readprobe: tid=");
+                put_num(num, te.th32ThreadID); n = append(line, n, num);
+                log_kv(line, &n, " eip=", hit[0]);
+                n = append(line, n, " stack+");
+                put_num(num, hit[1]); n = append(line, n, num);
+                n = append(line, n, ":");
+                for (k = 2; k < 8; k++) { n = append(line, n, " "); put_hex(num, hit[k]); n = append(line, n, num); }
+                log_line(line, "");
+            }
+        } while (Thread32Next(snap, &te));
+        CloseHandle(snap);
+        log_line("readprobe: round done", "");
+    }
+    return 0;
+}
+
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -558,6 +618,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         log_line("samp.dll loaded OK", "");
         { HANDLE ft = CreateThread(0, 0, fixer, 0, 0, 0); if (ft) CloseHandle(ft); }
         { HANDLE bt = CreateThread(0, 0, bufgrow, 0, 0, 0); if (bt) CloseHandle(bt); }
+        { HANDLE rt = CreateThread(0, 0, readprobe, 0, 0, 0); if (rt) CloseHandle(rt); }
         AddVectoredExceptionHandler(1, av_logger);
     } else {
         char num[12];
