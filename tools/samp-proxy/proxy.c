@@ -516,10 +516,25 @@ static DWORD WINAPI hold_guard(LPVOID arg)
 
 static void hold_take(void)
 {
-    HANDLE h;
-    if (!g_main_tid) return;
-    h = OpenThread(THREAD_SUSPEND_RESUME, FALSE, g_main_tid);
-    if (!h) { log_line("fixer: cannot open the main thread", ""); return; }
+    HANDLE h, snap;
+    THREADENTRY32 te;
+    DWORD tid = 0, me = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    char line[120], num[12];
+    int n;
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        te.dwSize = sizeof te;
+        if (Thread32First(snap, &te)) do {
+            if (te.th32OwnerProcessID == pid && te.th32ThreadID != me && (!tid || te.th32ThreadID < tid)) tid = te.th32ThreadID;
+        } while (Thread32Next(snap, &te));
+        CloseHandle(snap);
+    }
+    if (!tid) { log_line("fixer: no thread found to hold", ""); return; }
+    n = append(line, 0, "fixer: holding lowest thread id ");
+    put_hex(num, tid); append(line, n, num);
+    log_line(line, "");
+    h = OpenThread(THREAD_SUSPEND_RESUME, FALSE, tid);
+    if (!h) { log_line("fixer: cannot open that thread", ""); return; }
     if (SuspendThread(h) == (DWORD)-1) { CloseHandle(h); log_line("fixer: cannot suspend the main thread", ""); return; }
     g_hold_h = h;
     g_hold = 1;
