@@ -631,6 +631,62 @@ static DWORD WINAPI readprobe(LPVOID arg)
 }
 
 
+static DWORD WINAPI chanwatch(LPVOID arg)
+{
+    DWORD t, last[7] = {1, 2, 3, 4, 5, 6, 7}, lines = 0;
+    (void)arg;
+    for (t = 0; t < 3000 && lines < 80; t++) {
+        DWORD ch, v[7], k, same = 1, id;
+        char line[300], num[12];
+        int n;
+        Sleep(20);
+        if (IsBadReadPtr((void *)0x8e3ffc, 4) || IsBadReadPtr((void *)0x8e4a60, 4) || IsBadReadPtr((void *)0x8e4ca8, 4)) continue;
+        ch = *(DWORD *)0x8e3ffc;
+        if (!ch || IsBadReadPtr((void *)ch, 0x30)) continue;
+        for (k = 0; k < 5; k++) v[k] = *(DWORD *)(ch + k * 4);
+        v[5] = *(DWORD *)0x8e4a60;
+        v[6] = *(DWORD *)0x8e4ca8;
+        for (k = 0; k < 7; k++) if (v[k] != last[k]) same = 0;
+        if (same) continue;
+        for (k = 0; k < 7; k++) last[k] = v[k];
+        lines++;
+        n = append(line, 0, "chan0 t=");
+        put_num(num, t * 20); n = append(line, n, num);
+        n = append(line, n, "ms ofs=");
+        put_hex(num, v[0]); n = append(line, n, num);
+        n = append(line, n, " sectors=");
+        put_hex(num, v[1]); n = append(line, n, num);
+        n = append(line, n, " buf=");
+        put_hex(num, v[2]); n = append(line, n, num);
+        n = append(line, n, " flags=");
+        put_hex(num, v[3]); n = append(line, n, num);
+        n = append(line, n, " status=");
+        put_hex(num, v[4]); n = append(line, n, num);
+        n = append(line, n, " first_id=");
+        put_hex(num, v[5]); n = append(line, n, num);
+        n = append(line, n, " bufsize_var=");
+        put_hex(num, v[6]); n = append(line, n, num);
+        id = v[5];
+        if (id < 26316) {
+            DWORD *e = (DWORD *)(0x8e4cc0 + id * 20);
+            if (!IsBadReadPtr(e, 20)) {
+                n = append(line, n, " | entry w1=");
+                put_hex(num, e[1]); n = append(line, n, num);
+                n = append(line, n, " pos=");
+                put_hex(num, e[2]); n = append(line, n, num);
+                n = append(line, n, " size=");
+                put_hex(num, e[3]); n = append(line, n, num);
+                n = append(line, n, " state=");
+                put_hex(num, e[4]); n = append(line, n, num);
+            }
+        }
+        log_line(line, "");
+    }
+    log_line("chanwatch: done", "");
+    return 0;
+}
+
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -666,6 +722,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         log_line("samp.dll loaded OK", "");
         { HANDLE ft = CreateThread(0, 0, fixer, 0, 0, 0); if (ft) CloseHandle(ft); }
         { HANDLE bt = CreateThread(0, 0, bufgrow, 0, 0, 0); if (bt) CloseHandle(bt); }
+        { HANDLE wt = CreateThread(0, 0, chanwatch, 0, 0, 0); if (wt) CloseHandle(wt); }
         /* readprobe disabled */
         AddVectoredExceptionHandler(1, av_logger);
     } else {
