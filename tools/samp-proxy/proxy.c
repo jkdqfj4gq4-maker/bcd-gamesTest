@@ -235,6 +235,7 @@ static void count_models(DWORD *low_col, DWORD *high_rec, DWORD *high_col, DWORD
 
 
 static DWORD g_main_tid;
+static int g_mp;
 
 /* Where is the game's main thread right now? (briefly suspend it and read its registers) */
 static void sample_main(DWORD t)
@@ -266,6 +267,17 @@ static void sample_main(DWORD t)
     CloseHandle(h);
 }
 
+
+static DWORD count_sized(void)
+{
+    DWORD i, k = 0;
+    for (i = 0; i < 26316; i++) {
+        DWORD *e = (DWORD *)(0x8e4cc0 + i * 20);
+        if (IsBadReadPtr(e, 20)) break;
+        if (e[3]) k++;
+    }
+    return k;
+}
 
 static void dump_words(const char *name, DWORD addr, int count)
 {
@@ -341,13 +353,14 @@ static void dump_streaminfo(void)
 
 static DWORD WINAPI monitor(LPVOID arg)
 {
-    DWORD t, a, b, c, r, pa = 0xffffffff, pb = 0xffffffff, pc = 0xffffffff, pr = 0xffffffff;
+    DWORD t, a, b, c, r, z, pa = 0xffffffff, pb = 0xffffffff, pc = 0xffffffff, pr = 0xffffffff, pz = 0xffffffff;
     char line[200], num[12];
     int n;
     (void)arg;
     for (t = 0; t < 180; t++) {
         count_models(&a, &b, &c, &r);
-        if (a != pa || b != pb || c != pc || r != pr || t % 10 == 0) {
+        z = count_sized();
+        if (a != pa || b != pb || c != pc || r != pr || z != pz || t % 10 == 0) {
             n = append(line, 0, "t=");
             put_num(num, t); n = append(line, n, num);
             n = append(line, n, "s ids<1000 with_col=");
@@ -358,10 +371,12 @@ static DWORD WINAPI monitor(LPVOID arg)
             put_num(num, c); n = append(line, n, num);
             n = append(line, n, " real_col=");
             put_num(num, r); n = append(line, n, num);
+            n = append(line, n, " sized_streaming_entries=");
+            put_num(num, z); n = append(line, n, num);
             log_line(line, "");
-            pa = a; pb = b; pc = c; pr = r;
+            pa = a; pb = b; pc = c; pr = r; pz = z;
         }
-        if (t == 15) { dump_stream(); dump_streaminfo(); }
+        if (t == 15 && g_mp) { dump_stream(); dump_streaminfo(); }
         Sleep(1000);
     }
     return 0;
@@ -384,7 +399,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (th) CloseHandle(th);
     }
 
-    if (!has_arg(GetCommandLineA(), "-c")) {
+    g_mp = has_arg(GetCommandLineA(), "-c");
+    if (!g_mp) {
         log_line("no -c argument (not started by the SA-MP launcher), samp.dll not loaded", "");
         return TRUE;
     }
