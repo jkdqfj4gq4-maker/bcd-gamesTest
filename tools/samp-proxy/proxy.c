@@ -351,6 +351,46 @@ static void dump_streaminfo(void)
     log_line(line, "");
 }
 
+/* Which streaming entries have a size (per block of 1000 ids), and the game's registered .img list
+ * (gta_sa.exe 1.0: 8 entries of 48 bytes at 0x8E48D8, name first). Read-only. */
+static void dump_dirs(void)
+{
+    DWORD b, i, k, first = 0xffffffff, last = 0;
+    char line[300], num[12];
+    int n, j;
+    n = append(line, 0, "sized per 1000 ids:");
+    for (b = 0; b < 27; b++) {
+        k = 0;
+        for (i = b * 1000; i < b * 1000 + 1000 && i < 26316; i++) {
+            DWORD *e = (DWORD *)(0x8e4cc0 + i * 20);
+            if (IsBadReadPtr(e, 20)) break;
+            if (e[3]) { k++; if (i < first) first = i; if (i > last) last = i; }
+        }
+        if (k) { n = append(line, n, " "); put_num(num, b); n = append(line, n, num); n = append(line, n, ":"); put_num(num, k); n = append(line, n, num); }
+    }
+    log_line(line, "");
+    n = append(line, 0, "first sized id=");
+    put_num(num, first); n = append(line, n, num);
+    n = append(line, n, " last=");
+    put_num(num, last); append(line, n, num);
+    log_line(line, "");
+    for (j = 0; j < 8; j++) {
+        char *p = (char *)(0x8e48d8 + j * 48);
+        char nm[41];
+        int q;
+        if (IsBadReadPtr(p, 48)) break;
+        for (q = 0; q < 40 && p[q] >= 32 && p[q] < 127; q++) nm[q] = p[q];
+        nm[q] = 0;
+        n = append(line, 0, "img slot ");
+        put_num(num, j); n = append(line, n, num);
+        n = append(line, n, ": ");
+        n = append(line, n, nm);
+        n = append(line, n, " handle=");
+        put_hex(num, *(DWORD *)(p + 40)); append(line, n, num);
+        log_line(line, "");
+    }
+}
+
 static DWORD WINAPI monitor(LPVOID arg)
 {
     DWORD t, a, b, c, r, z, pa = 0xffffffff, pb = 0xffffffff, pc = 0xffffffff, pr = 0xffffffff, pz = 0xffffffff;
@@ -376,7 +416,8 @@ static DWORD WINAPI monitor(LPVOID arg)
             log_line(line, "");
             pa = a; pb = b; pc = c; pr = r; pz = z;
         }
-        if (t == 15 && g_mp) { dump_stream(); dump_streaminfo(); }
+        if (t == 15 && g_mp) { dump_stream(); dump_streaminfo(); dump_dirs(); }
+        if (t == 70 && !g_mp) dump_dirs();
         Sleep(1000);
     }
     return 0;
