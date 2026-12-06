@@ -79,6 +79,49 @@ static void log_kv(char *line, int *n, const char *key, DWORD v)
     *n += 10;
 }
 
+
+/* Count, per block of 1000 model ids, how many models exist and how many have collision attached
+ * (reads the game's model table at 0xA9B0C8; read-only). Run once, at the first crash in 0x534120.. */
+static int g_scanned;
+
+static void scan_models(void)
+{
+    DWORD blk, i;
+    char line[300], num[12];
+    int n;
+    if (g_scanned) return;
+    g_scanned = 1;
+    for (blk = 0; blk < 20; blk++) {
+        DWORD have = 0, col = 0;
+        for (i = blk * 1000; i < blk * 1000 + 1000; i++) {
+            DWORD *slot = (DWORD *)(0xA9B0C8 + i * 4);
+            DWORD rec;
+            if (IsBadReadPtr(slot, 4)) continue;
+            rec = *slot;
+            if (!rec || IsBadReadPtr((void *)rec, 0x18)) continue;
+            have++;
+            if (*(DWORD *)(rec + 0x14)) col++;
+        }
+        if (!have) continue;
+        n = append(line, 0, "models from ");
+        put_num(num, blk * 1000); n = append(line, n, num);
+        n = append(line, n, ": records=");
+        put_num(num, have); n = append(line, n, num);
+        n = append(line, n, " with_collision=");
+        put_num(num, col); n = append(line, n, num);
+        log_line(line, "");
+    }
+    n = append(line, 0, "collision ptr of models 3984..3999:");
+    for (i = 3984; i < 4000; i++) {
+        DWORD *slot = (DWORD *)(0xA9B0C8 + i * 4);
+        DWORD rec = IsBadReadPtr(slot, 4) ? 0 : *slot;
+        n = append(line, n, " ");
+        put_hex(num, (rec && !IsBadReadPtr((void *)rec, 0x18)) ? *(DWORD *)(rec + 0x14) : 0xdeadbeef);
+        n = append(line, n, num);
+    }
+    log_line(line, "");
+}
+
 static LONG CALLBACK av_logger(PEXCEPTION_POINTERS ep)
 {
     char line[300];
@@ -105,6 +148,7 @@ static LONG CALLBACK av_logger(PEXCEPTION_POINTERS ep)
         }
     }
     log_line(line, "");
+    if (c->Eip >= 0x534120 && c->Eip < 0x534200) scan_models();
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
