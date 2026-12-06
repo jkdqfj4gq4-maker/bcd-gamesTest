@@ -6470,6 +6470,39 @@ size_t server_init_process_child( int child_fd_socket )
 #endif
 
 
+#ifdef WINE_IOS
+/* SA-MP: samp.exe starts gta_sa.exe CREATE_SUSPENDED with "-c ...", injects samp.dll into it
+ * (CreateRemoteThread + LoadLibrary), then resumes it. Forcing suspend=0 below lets the game run
+ * before samp.dll is in, so the injection is too late (the game's .img list and startup order are
+ * then wrong). For this one launch only, keep the suspend so the parent's inject-and-resume works.
+ * True when this process is gta_sa.exe and its command line has the whole word -c. */
+static int ios_keep_suspend_for_samp( void )
+{
+    TEB *teb = NtCurrentTeb();
+    RTL_USER_PROCESS_PARAMETERS *pp = teb && teb->Peb ? teb->Peb->ProcessParameters : NULL;
+    static const char want[] = "gta_sa.exe";
+    const WCHAR *path, *cl;
+    size_t len, base = 0, k, cllen;
+
+    if (!pp || !(path = pp->ImagePathName.Buffer) || !(cl = pp->CommandLine.Buffer)) return 0;
+    len = pp->ImagePathName.Length / sizeof(WCHAR);
+    for (k = 0; k < len; k++) if (path[k] == '\\' || path[k] == '/') base = k + 1;
+    if (len - base != sizeof(want) - 1) return 0;
+    for (k = 0; k < sizeof(want) - 1; k++)
+    {
+        WCHAR c = path[base + k];
+        if (c >= 'A' && c <= 'Z') c += 32;
+        if (c != (WCHAR)(unsigned char)want[k]) return 0;
+    }
+    cllen = pp->CommandLine.Length / sizeof(WCHAR);
+    for (k = 0; k + 1 < cllen; k++)
+        if (cl[k] == ' ' && cl[k + 1] == '-' && k + 2 < cllen && cl[k + 2] == 'c' &&
+            (k + 3 == cllen || cl[k + 3] == ' ')) return 1;
+    return 0;
+}
+#endif
+
+
 /***********************************************************************
  *           server_init_process_done
  */
@@ -6548,7 +6581,11 @@ void server_init_process_done(void)
      * NtResumeThread to unsuspend the child. But since we use thread-based
      * CreateProcess, the resume mechanism may not work correctly.
      * Force suspend=0 so the child proceeds immediately. */
-    if (suspend)
+    if (suspend && ios_keep_suspend_for_samp())
+    {
+        dprintf(STDERR_FILENO, "[Wine init_done] keeping suspend=%d for SA-MP gta_sa.exe (launcher injects samp.dll, then resumes)\n", suspend);
+    }
+    else if (suspend)
     {
         dprintf(STDERR_FILENO, "[Wine init_done] overriding suspend=%d → 0 for iOS\n", suspend);
         suspend = 0;
