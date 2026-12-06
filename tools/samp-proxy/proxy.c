@@ -152,13 +152,32 @@ static void log_stack(DWORD esp)
  * (gta_sa.exe 0x534134). Give that model an all-zero placeholder collision and retry; the real
  * collision replaces it when the game loads it. */
 static DWORD g_dummy_col[64];
-static int g_patched;
+static int g_patched, g_filled;
 
 static int try_patch(CONTEXT *c)
 {
     char line[200];
     int n;
     if (c->Eip != 0x534134 || c->Eax != 0 || !c->Ecx || IsBadWritePtr((void *)(c->Ecx + 0x14), 4)) return 0;
+    if (!g_filled) {
+        /* first time: fill every map model's missing collision at once, so there are no more faults
+         * (the emulator gives up on a process after 2000 identical faults) */
+        DWORD i, filled = 0;
+        char fl[80], num[12];
+        g_filled = 1;
+        for (i = 1000; i < 20000; i++) {
+            DWORD *slot = (DWORD *)(0xA9B0C8 + i * 4);
+            DWORD rec;
+            if (IsBadReadPtr(slot, 4)) continue;
+            rec = *slot;
+            if (!rec || IsBadWritePtr((void *)(rec + 0x14), 4)) continue;
+            if (!*(DWORD *)(rec + 0x14)) { *(DWORD *)(rec + 0x14) = (DWORD)g_dummy_col; filled++; }
+        }
+        put_num(num, filled);
+        n = append(fl, 0, "filled null collisions for models: ");
+        append(fl, n, num);
+        log_line(fl, "");
+    }
     *(DWORD *)(c->Ecx + 0x14) = (DWORD)g_dummy_col;
     c->Eax = (DWORD)g_dummy_col;
     if (g_patched < 6 && !IsBadReadPtr((void *)(c->Esi + 0x20), 4)) {
