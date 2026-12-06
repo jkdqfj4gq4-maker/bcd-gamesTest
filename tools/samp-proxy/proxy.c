@@ -941,6 +941,148 @@ static DWORD WINAPI repair(LPVOID arg)
 }
 
 
+static volatile LONG crashdump_count = 0;
+
+static int cd_kv(char *line, int n, const char *k, DWORD v)
+{
+    char num[12];
+    n = append(line, n, " ");
+    n = append(line, n, k);
+    n = append(line, n, "=");
+    put_hex(num, v);
+    return append(line, n, num);
+}
+
+static int cd_readable(DWORD a, DWORD len)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    if (a < 0x10000) return 0;
+    if (!VirtualQuery((void *)a, &mbi, sizeof(mbi))) return 0;
+    if (mbi.State != MEM_COMMIT) return 0;
+    if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return 0;
+    if (a + len > (DWORD)mbi.BaseAddress + (DWORD)mbi.RegionSize) return 0;
+    return 1;
+}
+
+static void cd_dump(const char *tag, DWORD start, DWORD len)
+{
+    static const char hx[] = "0123456789abcdef";
+    DWORD o;
+    for (o = 0; o < len; o += 16) {
+        char line[200], num[12];
+        int n;
+        DWORD k, a = start + o;
+        n = append(line, 0, "crashdump ");
+        n = append(line, n, tag);
+        n = append(line, n, " ");
+        put_hex(num, a);
+        n = append(line, n, num);
+        n = append(line, n, ":");
+        if (!cd_readable(a, 16)) {
+            n = append(line, n, " (unreadable)");
+            log_line(line, "");
+            continue;
+        }
+        for (k = 0; k < 16; k++) {
+            unsigned char b = *(unsigned char *)(a + k);
+            char tt[4];
+            tt[0] = ' '; tt[1] = hx[b >> 4]; tt[2] = hx[b & 15]; tt[3] = 0;
+            n = append(line, n, tt);
+        }
+        log_line(line, "");
+    }
+}
+
+static LONG WINAPI crashdump_veh(EXCEPTION_POINTERS *ep)
+{
+    CONTEXT *c;
+    DWORD eip, esp, k, nret = 0, ndump = 0, dumpat[4];
+    char line[300], num[12];
+    int n;
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    c = ep->ContextRecord;
+    eip = c->Eip;
+    esp = c->Esp;
+    if (eip < 0x401000 || eip >= 0x1577000) return EXCEPTION_CONTINUE_SEARCH;
+    if (InterlockedIncrement(&crashdump_count) > 6) return EXCEPTION_CONTINUE_SEARCH;
+
+    n = append(line, 0, "crashdump: access violation in gta_sa tid=");
+    put_hex(num, GetCurrentThreadId()); n = append(line, n, num);
+    n = cd_kv(line, n, "eip", eip);
+    n = cd_kv(line, n, "rw", (DWORD)ep->ExceptionRecord->ExceptionInformation[0]);
+    n = cd_kv(line, n, "addr", (DWORD)ep->ExceptionRecord->ExceptionInformation[1]);
+    log_line(line, "");
+    n = append(line, 0, "crashdump regs:");
+    n = cd_kv(line, n, "eax", c->Eax); n = cd_kv(line, n, "ebx", c->Ebx);
+    n = cd_kv(line, n, "ecx", c->Ecx); n = cd_kv(line, n, "edx", c->Edx);
+    n = cd_kv(line, n, "esi", c->Esi); n = cd_kv(line, n, "edi", c->Edi);
+    n = cd_kv(line, n, "ebp", c->Ebp); n = cd_kv(line, n, "esp", esp);
+    log_line(line, "");
+
+    /* live code first: it is what matters most */
+    cd_dump("code", eip - 0x120, 0x160);
+
+    /* 24 stack dwords */
+    for (k = 0; k < 24; k += 8) {
+        DWORD j;
+        n = append(line, 0, "crashdump stack+");
+        put_hex(num, k * 4); n = append(line, n, num);
+        n = append(line, n, ":");
+        for (j = 0; j < 8; j++) {
+            DWORD a = esp + (k + j) * 4;
+            n = append(line, n, " ");
+            if (cd_readable(a, 4)) { put_hex(num, *(DWORD *)a); n = append(line, n, num); }
+            else n = append(line, n, "(unreadable)");
+        }
+        log_line(line, "");
+    }
+
+    /* return addresses: a stack dword with a call instruction right before it */
+    for (k = 0; k < 160 && nret < 24; k++) {
+        DWORD a = esp + k * 4, v, tgt = 0;
+        int kind = 0;
+        if (!cd_readable(a, 4)) break;
+        v = *(DWORD *)a;
+        if (v < 0x401000 || v >= 0x857000 || !cd_readable(v - 6, 6)) continue;
+        if (*(unsigned char *)(v - 5) == 0xe8) { kind = 1; tgt = v + *(DWORD *)(v - 4); }
+        else if (*(unsigned char *)(v - 2) == 0xff && (*(unsigned char *)(v - 1) & 0x38) == 0x10) kind = 2;
+        else if (*(unsigned char *)(v - 3) == 0xff && (*(unsigned char *)(v - 2) & 0x38) == 0x10) kind = 2;
+        else if (*(unsigned char *)(v - 6) == 0xff && (*(unsigned char *)(v - 5) & 0x38) == 0x10) kind = 2;
+        if (!kind) continue;
+        n = append(line, 0, "crashdump ret: esp+");
+        put_hex(num, k * 4); n = append(line, n, num);
+        n = cd_kv(line, n, "ret", v);
+        if (kind == 1) n = cd_kv(line, n, "calls", tgt); else n = append(line, n, " calls indirect");
+        log_line(line, "");
+        if (ndump < 4) dumpat[ndump++] = v;
+        nret++;
+    }
+    for (k = 0; k < ndump; k++) {
+        cd_dump("callsite", dumpat[k] - 0x30, 0x40);
+    }
+
+    /* whatever the pointer registers point at */
+    if (c->Esi > 0x10000) cd_dump("esi", c->Esi, 48);
+    if (c->Edi > 0x10000) cd_dump("edi", c->Edi, 48);
+    if (c->Ecx > 0x10000) cd_dump("ecx", c->Ecx, 48);
+    if (c->Ebx > 0x10000) cd_dump("ebx", c->Ebx, 48);
+    if (c->Edx > 0x10000) cd_dump("edx", c->Edx, 48);
+    log_line("crashdump: done", "");
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+typedef PVOID (WINAPI *cd_addveh_t)(ULONG, PVECTORED_EXCEPTION_HANDLER);
+
+static void crashdump_install(void)
+{
+    HMODULE km = GetModuleHandleA("kernel32.dll");
+    cd_addveh_t f = km ? (cd_addveh_t)GetProcAddress(km, "AddVectoredExceptionHandler") : 0;
+    if (f) { f(1, crashdump_veh); log_line("crashdump: handler installed", ""); }
+    else log_line("crashdump: AddVectoredExceptionHandler not found", "");
+}
+
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -979,6 +1121,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         { HANDLE st = CreateThread(0, 0, stackwatch, 0, 0, 0); if (st) CloseHandle(st); }
         { HANDLE hh = CreateThread(0, 0, hookwatch, 0, 0, 0); if (hh) CloseHandle(hh); }
         { HANDLE rt = CreateThread(0, 0, repair, 0, 0, 0); if (rt) CloseHandle(rt); }
+        crashdump_install();
         { HANDLE wt = CreateThread(0, 0, chanwatch, 0, 0, 0); if (wt) CloseHandle(wt); }
         /* readprobe disabled */
         AddVectoredExceptionHandler(1, av_logger);
