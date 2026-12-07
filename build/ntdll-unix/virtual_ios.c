@@ -45448,8 +45448,26 @@ static int ios_samp_remote_write( HANDLE process, void *addr, const void *buffer
 
     if (!size || process == NtCurrentProcess() || process == GetCurrentProcess()) return 0;
     if (!ios_caller_is_samp_exe()) return 0;
-    if (NtQueryInformationProcess( process, ProcessWineIosWowGuestBase, &gbase, sizeof(gbase), NULL ) || !gbase) return 0;
-    if ((ULONG_PTR)addr + size < (ULONG_PTR)addr || (ULONG_PTR)addr + size > 0x100000000ull) return 0;
+    {
+        /* a 32-bit caller's pointer is a host address in ITS window: guest = addr - caller base */
+        ULONG_PTR ios_samp_cbase = 0, ga = (ULONG_PTR)addr;
+        static int ios_samp_shown;
+        NTSTATUS qs = NtQueryInformationProcess( process, ProcessWineIosWowGuestBase, &gbase, sizeof(gbase), NULL );
+        if (qs || !gbase)
+        {
+            if (ios_samp_shown++ < 8) ERR( "[samp-inject] write skipped: target base query status=%#x base=%p\n", (unsigned)qs, (void *)gbase );
+            return 0;
+        }
+        NtQueryInformationProcess( NtCurrentProcess(), ProcessWineIosWowGuestBase, &ios_samp_cbase, sizeof(ios_samp_cbase), NULL );
+        if (ios_samp_cbase && ga >= ios_samp_cbase && ga - ios_samp_cbase < 0x100000000ull) ga -= ios_samp_cbase;
+        if (ga + size < ga || ga + size > 0x100000000ull)
+        {
+            if (ios_samp_shown++ < 8)
+                ERR( "[samp-inject] write skipped: addr %p size %lu out of range (caller base %p)\n", addr, (unsigned long)size, (void *)ios_samp_cbase );
+            return 0;
+        }
+        addr = (void *)ga;
+    }
     if (!virtual_check_buffer_for_read( buffer, size ))
     {
         *status = STATUS_ACCESS_VIOLATION;
