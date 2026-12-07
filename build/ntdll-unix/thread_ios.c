@@ -2383,6 +2383,33 @@ NTSTATUS WINAPI NtCreateThreadEx( HANDLE *handle, ACCESS_MASK access, OBJECT_ATT
 
         call.create_thread.type      = APC_CREATE_THREAD;
         call.create_thread.flags     = flags;
+        {
+            /* [samp-inject] a 32-bit caller's pointers are host addresses in ITS window (guest + caller base).
+             * The new thread runs in the TARGET's window, so rebase anything inside the caller's 4 GB view. */
+            ULONG_PTR ios_cbase = 0, ios_tbase = 0, ios_v;
+            NtQueryInformationProcess( NtCurrentProcess(), ProcessWineIosWowGuestBase, &ios_cbase, sizeof(ios_cbase), NULL );
+            NtQueryInformationProcess( process, ProcessWineIosWowGuestBase, &ios_tbase, sizeof(ios_tbase), NULL );
+            if (ios_cbase && ios_tbase && ios_cbase != ios_tbase)
+            {
+                PRTL_THREAD_START_ROUTINE ios_ostart = start;
+                void *ios_oparam = param;
+                ios_v = (ULONG_PTR)start;
+                if (ios_v >= ios_cbase && ios_v - ios_cbase < 0x100000000ull)
+                    start = (PRTL_THREAD_START_ROUTINE)(ios_tbase + (ios_v - ios_cbase));
+                ios_v = (ULONG_PTR)param;
+                if (ios_v >= ios_cbase && ios_v - ios_cbase < 0x100000000ull)
+                    param = (void *)(ios_tbase + (ios_v - ios_cbase));
+                ERR( "[samp-inject] remote thread: start %p -> %p, param %p -> %p (caller base %#lx, target base %#lx)\n",
+                     (void *)ios_ostart, (void *)start, ios_oparam, param, (unsigned long)ios_cbase, (unsigned long)ios_tbase );
+            }
+            else
+            {
+                static int ios_shown;
+                if (ios_shown++ < 8)
+                    ERR( "[samp-inject] remote thread NOT rebased: caller base %#lx, target base %#lx, start %p, param %p\n",
+                         (unsigned long)ios_cbase, (unsigned long)ios_tbase, (void *)start, param );
+            }
+        }
         call.create_thread.func      = wine_server_client_ptr( start );
         call.create_thread.arg       = wine_server_client_ptr( param );
         call.create_thread.zero_bits = zero_bits;
