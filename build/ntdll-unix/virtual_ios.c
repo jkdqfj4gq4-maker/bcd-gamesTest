@@ -45414,6 +45414,66 @@ NTSTATUS WINAPI NtReadVirtualMemory( HANDLE process, const void *addr, void *buf
 }
 
 
+#ifdef WINE_IOS
+/* SA-MP: samp.exe starts gta_sa.exe suspended, writes the path of samp.dll into it and starts a remote
+ * LoadLibrary thread. Pseudo-processes share one address space, so the write is a copy to
+ * (guest base of the target + guest address). Scoped to a caller named samp.exe and a target that is a
+ * 32-bit pseudo-process (it has a guest base); everything else keeps the old server path. */
+static int ios_caller_is_samp_exe( void )
+{
+    static const char want[] = "samp.exe";
+    TEB *teb = NtCurrentTeb();
+    RTL_USER_PROCESS_PARAMETERS *pp = teb && teb->Peb ? teb->Peb->ProcessParameters : NULL;
+    const WCHAR *path;
+    size_t len, base = 0, k;
+
+    if (!pp || !(path = pp->ImagePathName.Buffer)) return 0;
+    len = pp->ImagePathName.Length / sizeof(WCHAR);
+    for (k = 0; k < len; k++) if (path[k] == '\\' || path[k] == '/') base = k + 1;
+    if (len - base != sizeof(want) - 1) return 0;
+    for (k = 0; k < sizeof(want) - 1; k++)
+    {
+        WCHAR ch = path[base + k];
+        if (ch >= 'A' && ch <= 'Z') ch += 32;
+        if (ch != (WCHAR)(unsigned char)want[k]) return 0;
+    }
+    return 1;
+}
+
+static int ios_samp_remote_write( HANDLE process, void *addr, const void *buffer, SIZE_T size,
+                                  SIZE_T *bytes_written, unsigned int *status )
+{
+    ULONG_PTR gbase = 0;
+    SIZE_T done = 0;
+
+    if (!size || process == NtCurrentProcess() || process == GetCurrentProcess()) return 0;
+    if (!ios_caller_is_samp_exe()) return 0;
+    if (NtQueryInformationProcess( process, ProcessWineIosWowGuestBase, &gbase, sizeof(gbase), NULL ) || !gbase) return 0;
+    if ((ULONG_PTR)addr + size < (ULONG_PTR)addr || (ULONG_PTR)addr + size > 0x100000000ull) return 0;
+    if (!virtual_check_buffer_for_read( buffer, size ))
+    {
+        *status = STATUS_ACCESS_VIOLATION;
+        if (bytes_written) *bytes_written = 0;
+        return 1;
+    }
+    __TRY
+    {
+        memcpy( (char *)gbase + (ULONG_PTR)addr, buffer, size );
+        done = size;
+    }
+    __EXCEPT
+    {
+        done = 0;
+    }
+    __ENDTRY
+    ERR( "[samp-inject] write into suspended game: guest addr=%p size=%lu host=%p -> %s\n", addr, (unsigned long)size,
+         (void *)(gbase + (ULONG_PTR)addr), done == size ? "ok" : "FAILED" );
+    if (bytes_written) *bytes_written = done;
+    *status = done == size ? STATUS_SUCCESS : STATUS_PARTIAL_COPY;
+    return 1;
+}
+#endif
+
 /***********************************************************************
  *             NtWriteVirtualMemory   (NTDLL.@)
  *             ZwWriteVirtualMemory   (NTDLL.@)
@@ -45442,6 +45502,9 @@ NTSTATUS WINAPI NtWriteVirtualMemory( HANDLE process, void *addr, const void *bu
     }
 #endif
 
+#ifdef WINE_IOS
+    if (ios_samp_remote_write( process, addr, buffer, size, bytes_written, &status )) return status;
+#endif
     if (virtual_check_buffer_for_read( buffer, size ))
     {
         SERVER_START_REQ( write_process_memory )
