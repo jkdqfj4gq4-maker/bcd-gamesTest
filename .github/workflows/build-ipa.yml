@@ -36,9 +36,35 @@ jobs:
       actions: read
     timeout-minutes: 360
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4  # ghp-cache:checkout-jobs
         with:
-          submodules: recursive
+          submodules: false
+
+      # Same submodules at the same pins with the same flags as checkout's own `submodules: recursive`, but cloned 8 at a time
+      # (the run spent about 73 s cloning FEX's and DXMT's nested submodules one after the other). The token header is the one
+      # checkout would have set for submodules, passed through the environment (never printed). If the parallel run fails
+      # (a network blip), it is done again one by one, and only then does a failure stop the job.
+      - name: Fetch the submodules in parallel
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          export GIT_CONFIG_KEY_1="url.https://github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_1="git@github.com:"
+          git submodule sync --recursive
+          if ! git submodule update --init --force --depth=1 --recursive --jobs 8; then
+            echo "::warning::parallel submodule fetch failed; trying one at a time"
+            git submodule update --init --force --depth=1 --recursive
+          fi
+          if git submodule status --recursive | grep -q '^-'; then
+            echo "::error::a submodule is not checked out"
+            git submodule status --recursive | grep '^-'
+            exit 1
+          fi
+          git submodule status --recursive | wc -l | xargs echo "submodules checked out:"
 
       # ContentView.swift uses glassEffect(.regular, in:), which needs the
       # iOS 26 SDK. The runner defaults to Xcode 16.4 (iOS 18.5), so pick the
@@ -2151,11 +2177,46 @@ jobs:
             app/Madeira/licenses/KosmicKrisp-Mesa-license.rst
           key: kosmickrisp-v1-${{ hashFiles('build/mesa-ios/build-kosmickrisp-bcd.sh', 'build/mesa-ios/build-kosmickrisp.sh', 'build/mesa-ios/build-playport-kosmickrisp.sh', 'build/mesa-ios/fetch-playport.py', 'build/mesa-ios/kk-stale-source.sh', 'build/mesa-ios/kosmickrisp-ios-arm64.cross', 'build/mesa-ios/kosmickrisp-patches/*.patch', 'build/mesa-ios/playport-patches/*.patch') }}
 
+      # ghp-fix:kk-llvm: Homebrew's `llvm` is 23 now and build-kosmickrisp-bcd.sh pins SPIRV-LLVM-Translator for LLVM 21 and 22 only, so the
+      # step failed at its first check and KosmicKrisp stayed out of the IPA. The script reads KK_LLVM_CONFIG, so it is pointed at
+      # llvm@22 here; the rest of the job keeps using `llvm`. If llvm@22 cannot be installed the step runs as before (and fails the same way).
+      # The host libraries (SPIRV-Tools and the translator, about 17 minutes) are cached on their own, keyed on the script that holds their pins,
+      # so a new Mesa patch rebuilds Mesa and not these.
+      - name: Restore KosmicKrisp host libraries (SPIRV-Tools, SPIRV-LLVM-Translator for LLVM 22)
+        id: kkhost
+        if: steps.kkcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            toolchains/kosmickrisp-host/llvm-22
+            !toolchains/kosmickrisp-host/llvm-22/build-spirv-tools
+            !toolchains/kosmickrisp-host/llvm-22/build-translator
+          key: kk-host-v1-llvm22-${{ hashFiles('build/mesa-ios/build-kosmickrisp-bcd.sh') }}
+
       - name: Build KosmicKrisp for iOS
         id: kkbuild
         if: steps.kkcache.outputs.cache-hit != 'true'
         continue-on-error: true
-        run: bash build/mesa-ios/build-kosmickrisp-bcd.sh
+        run: |
+          if brew install llvm@22; then
+            export KK_LLVM_CONFIG="$(brew --prefix llvm@22)/bin/llvm-config"
+            echo "::notice::KosmicKrisp builds against LLVM $("$KK_LLVM_CONFIG" --version)"
+          else
+            echo "::warning::llvm@22 could not be installed; KosmicKrisp uses the default llvm and will fail if that is not 21 or 22"
+          fi
+          bash build/mesa-ios/build-kosmickrisp-bcd.sh
+
+      - name: Save KosmicKrisp host libraries
+        if: steps.kkcache.outputs.cache-hit != 'true' && steps.kkhost.outputs.cache-hit != 'true' && hashFiles('toolchains/kosmickrisp-host/llvm-22/lib/pkgconfig/LLVMSPIRVLib.pc') != '' && hashFiles('toolchains/kosmickrisp-host/llvm-22/lib/pkgconfig/SPIRV-Tools.pc') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            toolchains/kosmickrisp-host/llvm-22
+            !toolchains/kosmickrisp-host/llvm-22/build-spirv-tools
+            !toolchains/kosmickrisp-host/llvm-22/build-translator
+          key: kk-host-v1-llvm22-${{ hashFiles('build/mesa-ios/build-kosmickrisp-bcd.sh') }}
 
       - name: Save KosmicKrisp
         if: steps.kkcache.outputs.cache-hit != 'true' && steps.kkbuild.outcome == 'success'
@@ -3473,6 +3534,24 @@ jobs:
           MINGW: ${{ github.workspace }}/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin
         run: python3 tests/host/check-d3d11-small-rings.py
 
+      # ghp-cache:d3d11-src: the d3d11-src.dll build (about 2 minutes) reads only: the dxmt pin, tools/build-d3d11-dll.sh, the patch scripts it runs,
+      # tests/host/check-x64-graphics-entry.py, build/dxmt-ios/build.sh (Metal flags), the three committed arm64ec DLLs it takes
+      # the metallib and import data from, the llvm-mingw version and Xcode's Metal compiler. All of them are in the key, so the cache
+      # is used exactly when a rebuild would give the same DLL. What is cached is the one file the later steps read.
+      - name: d3d11-src.dll cache key
+        id: d11key
+        shell: bash
+        run: |
+          echo "xc=$(xcodebuild -version | tr -d ' \n')" >> "$GITHUB_OUTPUT"
+          echo "rev=$(git -C dxmt rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore d3d11-src.dll
+        id: d11cache
+        uses: actions/cache/restore@v4
+        with:
+          path: app/Madeira/arm64ec-windows/d3d11-src.dll
+          key: d3d11-src-v1-${{ steps.d11key.outputs.xc }}-${{ steps.d11key.outputs.rev }}-mingw20260421-${{ env.DXMT_METAL_STD }}-${{ hashFiles('tools/build-d3d11-dll.sh', 'tools/patch-dxmt-*.py', 'tools/patch-d3d11-src-*.py', 'tests/host/check-x64-graphics-entry.py', 'build/dxmt-ios/build.sh', 'app/Madeira/arm64ec-windows/d3d11.dll', 'app/Madeira/arm64ec-windows/dxgi.dll', 'app/Madeira/arm64ec-windows/winemetal.dll') }}
+
       # madeira-bcd: DXMT's 64-bit d3d11.dll compiled from the dxmt submodule
       # with SwapDeviceContextState implemented (tools/patch-dxmt-context-state-
       # swap.py, on a copy). The committed arm64ec d3d11.dll aborts there, and
@@ -3490,8 +3569,17 @@ jobs:
       # the 2026-10-15 upstream merge the pin and upstream's d3d11.dll carry
       # both patches: the script says so and builds nothing.
       - name: Build d3d11-src.dll (DXMT d3d11 from source, SwapDeviceContextState)
+        if: steps.d11cache.outputs.cache-hit != 'true'
         continue-on-error: true
         run: bash tools/build-d3d11-dll.sh
+
+      - name: Save d3d11-src.dll
+        if: steps.d11cache.outputs.cache-hit != 'true' && hashFiles('app/Madeira/arm64ec-windows/d3d11-src.dll') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: app/Madeira/arm64ec-windows/d3d11-src.dll
+          key: d3d11-src-v1-${{ steps.d11key.outputs.xc }}-${{ steps.d11key.outputs.rev }}-mingw20260421-${{ env.DXMT_METAL_STD }}-${{ hashFiles('tools/build-d3d11-dll.sh', 'tools/patch-dxmt-*.py', 'tools/patch-d3d11-src-*.py', 'tests/host/check-x64-graphics-entry.py', 'build/dxmt-ios/build.sh', 'app/Madeira/arm64ec-windows/d3d11.dll', 'app/Madeira/arm64ec-windows/dxgi.dll', 'app/Madeira/arm64ec-windows/winemetal.dll') }}
 
       # madeira-bcd: DXMT's Direct3D 9 for 64-bit games (env.MADEIRA_D3D9_X64 = dxmt, off by default): the wiring, the opt-in
       # gates, the list entry and the auto-tune rules, and (with the toolchain, as here) a compile and link of the arm64ec DLL
