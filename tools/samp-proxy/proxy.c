@@ -392,6 +392,37 @@ static void dump_dirs(void)
     }
 }
 
+static DWORD WINAPI iplwatch(LPVOID arg)
+{
+    /* the game's tables: 0xBC4090 (24-byte records), 0xBC4094 (52-byte records), count 0xBC40B8, store 0x8E3FB0 */
+    DWORD t, v[4], p[4] = {1, 1, 1, 1};
+    static const DWORD addr[4] = {0xbc4090, 0xbc4094, 0xbc40b8, 0x8e3fb0};
+    char line[160], num[12];
+    int i, n;
+    (void)arg;
+    for (t = 0; t < 40000; t++) {
+        int ch = 0;
+        for (i = 0; i < 4; i++) {
+            v[i] = IsBadReadPtr((void *)addr[i], 4) ? 0xdeadbeef : *(volatile DWORD *)addr[i];
+            if (v[i] != p[i]) ch = 1;
+        }
+        if (ch) {
+            n = append(line, 0, "iplwatch t=");
+            put_num(num, t * 5); n = append(line, n, num);
+            for (i = 0; i < 4; i++) {
+                n = append(line, n, i ? " " : "ms ");
+                put_hex(num, addr[i]); n = append(line, n, num);
+                n = append(line, n, "=");
+                put_hex(num, v[i]); n = append(line, n, num);
+                p[i] = v[i];
+            }
+            log_line(line, "");
+        }
+        Sleep(5);
+    }
+    return 0;
+}
+
 static DWORD WINAPI monitor(LPVOID arg)
 {
     DWORD t, a, b, c, r, z, pa = 0xffffffff, pb = 0xffffffff, pc = 0xffffffff, pr = 0xffffffff, pz = 0xffffffff;
@@ -1217,6 +1248,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         { HANDLE hh = CreateThread(0, 0, hookwatch, 0, 0, 0); if (hh) CloseHandle(hh); }
         { HANDLE rt = CreateThread(0, 0, repair, 0, 0, 0); if (rt) CloseHandle(rt); }
         crashdump_install();
+        { HANDLE iw = CreateThread(0, 0, iplwatch, 0, 0, 0); if (iw) CloseHandle(iw); }
         colfix_install();
         { HANDLE wt = CreateThread(0, 0, chanwatch, 0, 0, 0); if (wt) CloseHandle(wt); }
         /* readprobe disabled */
