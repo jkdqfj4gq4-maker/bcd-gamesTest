@@ -1244,13 +1244,13 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         log_line("samp.dll loaded OK", "");
         { HANDLE ft = CreateThread(0, 0, fixer, 0, 0, 0); if (ft) CloseHandle(ft); }
         { HANDLE bt = CreateThread(0, 0, bufgrow, 0, 0, 0); if (bt) CloseHandle(bt); }
-        { HANDLE st = CreateThread(0, 0, stackwatch, 0, 0, 0); if (st) CloseHandle(st); }
-        { HANDLE hh = CreateThread(0, 0, hookwatch, 0, 0, 0); if (hh) CloseHandle(hh); }
+        /* quiet: diagnostic threads off: stackwatch */
+        /* quiet: diagnostic threads off: hookwatch */
         { HANDLE rt = CreateThread(0, 0, repair, 0, 0, 0); if (rt) CloseHandle(rt); }
         crashdump_install();
-        { HANDLE iw = CreateThread(0, 0, iplwatch, 0, 0, 0); if (iw) CloseHandle(iw); }
+        /* quiet: diagnostic threads off: iplwatch */
         colfix_install();
-        { HANDLE wt = CreateThread(0, 0, chanwatch, 0, 0, 0); if (wt) CloseHandle(wt); }
+        /* quiet: diagnostic threads off: chanwatch */
         /* readprobe disabled */
         AddVectoredExceptionHandler(1, av_logger);
     } else {
