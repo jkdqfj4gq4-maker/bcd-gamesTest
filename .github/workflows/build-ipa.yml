@@ -7533,6 +7533,25 @@ jobs:
           python3 tools/check-farm-imports.py --warn-only app/Madeira/aarch64-windows
           python3 tools/check-farm-imports.py --warn-only app/Madeira/i386-windows
 
+      # ghp-cache:rppairing-cargo: the pairing library rebuilt every crate from scratch each run (about 43 s of compiling).
+      # The key is the Rust version + Cargo.lock/Cargo.toml only, NOT src/: a source edit reuses the cached crates and
+      # recompiles just our own crate, and the cache holds one entry per lockfile. Only public crates.io code is cached.
+      - name: Rust version (cache key for the pairing library)
+        id: rustver
+        shell: bash
+        run: echo "v=$(rustc --version 2>/dev/null | tr ' ' '-' || true)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Rust build for the pairing library
+        id: rpcache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/rppairing-ios/target
+          key: rppairing-cargo-v1-${{ steps.rustver.outputs.v }}-${{ hashFiles('build/rppairing-ios/Cargo.lock', 'build/rppairing-ios/Cargo.toml') }}
+
       # Upstream's Built-in StikJIT pairs with the device itself (app/Madeira/
       # JITPairing.swift, the MadeiraJITHelper extension); the app target links
       # this Rust static library. Dependencies come from crates.io at the
@@ -7544,6 +7563,18 @@ jobs:
           command -v rustup >/dev/null || { echo "::error::rustup is not available on this runner"; exit 1; }
           rustup target add aarch64-apple-ios
           bash build/rppairing-ios/build.sh
+
+      - name: Save the Rust build for the pairing library
+        if: steps.rpcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/rppairing-ios/target
+          key: rppairing-cargo-v1-${{ steps.rustver.outputs.v }}-${{ hashFiles('build/rppairing-ios/Cargo.lock', 'build/rppairing-ios/Cargo.toml') }}
 
       # madeira-bcd (OpenGL): auto-tune and the lists turn the backend on, so a bundle without its pieces is refused here, not found on a phone:
       # the two dylibs (arm64 Mach-O, @rpath names), opengl32-optin.dll, the licence texts, and the driver and the unix tables in the archives.
