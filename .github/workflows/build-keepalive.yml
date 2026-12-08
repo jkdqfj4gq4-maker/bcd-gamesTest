@@ -1,0 +1,35 @@
+name: build-keepalive
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build KeepAlive.dylib (iOS arm64)
+        run: |
+          mkdir -p out
+          xcrun --sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc \
+            -framework Foundation -framework AVFoundation \
+            -miphoneos-version-min=14.0 \
+            -install_name @rpath/KeepAlive.dylib \
+            tools/keepalive/KeepAlive.m -o out/KeepAlive.dylib
+
+      - name: Ad-hoc sign
+        run: codesign -f -s - out/KeepAlive.dylib
+
+      - name: Check the result
+        run: |
+          file out/KeepAlive.dylib
+          lipo -info out/KeepAlive.dylib
+          otool -L out/KeepAlive.dylib
+          codesign -dv out/KeepAlive.dylib 2>&1 | head -5
+          ls -l out/KeepAlive.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KeepAlive
+          path: out/KeepAlive.dylib
